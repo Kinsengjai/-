@@ -6226,8 +6226,8 @@
   // 飾品、配件不列入自動搭配。
   const OUTFIT_STATE_KEY = 'wardrobeLedgerOutfitState';
   const OUTFIT_SETTINGS_KEY = 'wardrobeLedgerOutfitSettings';
-  const DEFAULT_OUTFIT_WEIGHTS = { style: 30, fit: 25, color: 20, material: 15, like: 10 };
-  const OUTFIT_WEIGHT_LABELS = { style:'風格相容', fit:'版型與比例', color:'顏色搭配', material:'材質與季節', like:'個人喜愛度' };
+  const DEFAULT_OUTFIT_WEIGHTS = { habit: 30, style: 30, fit: 25, color: 20, material: 15, like: 10 };
+  const OUTFIT_WEIGHT_LABELS = { habit:'像你平常的穿法', style:'風格相容', fit:'版型與比例', color:'顏色搭配', material:'材質與季節', like:'個人喜愛度' };
   const OUTFIT_FLAGS = ['下雨', '風大', '日曬強', '早晚溫差大'];
   const OUTFIT_ROLE_LABELS = { outer:'外套', mid:'中層', base:'上身', inner:'內搭', bottom:'下身', shoes:'鞋', socks:'襪', hat:'帽', bag:'包', jewelry:'飾品', accessory:'配件' };
   const OUTFIT_ROLE_ORDER = ['outer', 'mid', 'base', 'inner', 'bottom', 'shoes', 'socks', 'hat', 'bag', 'jewelry', 'accessory'];
@@ -6245,8 +6245,9 @@
   function normalizeOutfitSettings(o){
     return {
       // 舊版權重（天氣／輪替…）意義不同，沒有新欄位時改用新的預設值
-      weights: (o && o.weights && Object.keys(DEFAULT_OUTFIT_WEIGHTS).every(k => typeof o.weights[k] === 'number'))
-        ? Object.fromEntries(Object.keys(DEFAULT_OUTFIT_WEIGHTS).map(k => [k, o.weights[k]])) : { ...DEFAULT_OUTFIT_WEIGHTS },
+      // 「像你平常的穿法」是後來加的：舊設定沒有這一項時補上預設值，其他權重保留你調過的數字
+      weights: (o && o.weights && Object.keys(DEFAULT_OUTFIT_WEIGHTS).filter(k => k !== 'habit').every(k => typeof o.weights[k] === 'number'))
+        ? Object.fromEntries(Object.keys(DEFAULT_OUTFIT_WEIGHTS).map(k => [k, typeof o.weights[k] === 'number' ? o.weights[k] : DEFAULT_OUTFIT_WEIGHTS[k]])) : { ...DEFAULT_OUTFIT_WEIGHTS },
       styleCompat: (o && o.styleCompat && typeof o.styleCompat === 'object') ? { ...o.styleCompat } : {},
       cooldown: normalizeCooldown(o && o.cooldown),
     };
@@ -6566,6 +6567,7 @@
       recent: wearLog.filter(e => daysSince(e.date) <= 14).map(e => new Set(e.itemIds || [])),
       logLike,
       fb: buildFeedbackIndex(),
+      taste: buildTaste(),
       noPair: (() => { const set = new Set(); wardrobe.forEach(w => noPairIdsOf(w).forEach(id => set.add(fbPairKey(w.id, id)))); return set; })(),
     };
   }
@@ -6918,6 +6920,137 @@
   }
 
   // ---- 一套的完整評分：風格 30／版型比例 25／顏色 20／材質與季節 15／喜愛度 10（可在設定調整）----
+  // ---- 你的穿衣習慣：從穿搭紀錄（優先用 4 星以上的）算出色盤、常一起穿的組合、風格、層次、配件 ----
+  // 不新增資料欄位；紀錄少於 3 筆時不啟用（分數給中間值）
+  function logToParts(e){
+    const lm = wearLayerMap(e);
+    const parts = {};
+    (e.itemIds || []).map(id => wardrobe.find(w => w.id === id)).filter(Boolean).forEach(it => {
+      const l = lm[it.id], sl = slotOf(it);
+      const put = (r) => { if(!parts[r]) parts[r] = it; };
+      if(l === 'outer') put('outer');
+      else if(l === 'mid') put('mid');
+      else if(l === 'inner') put('inner');
+      else if(l === 'solo') put('base');
+      else if(sl === 'bottom') put('bottom');
+      else if(sl === 'shoes') put('shoes');
+      else if(sl === 'hat') put('hat');
+      else if(sl === 'bag') put('bag');
+      else if(sl === 'socks') put('socks');
+      else if(sl === 'top') put('base');
+      else if(sl === 'outer') put('outer');
+      else if(sl === 'base') put('inner');
+    });
+    if(!parts.base && parts.inner && (parts.mid || parts.outer)){ parts.base = parts.inner; delete parts.inner; }
+    if(!parts.base && parts.mid){ parts.base = parts.mid; delete parts.mid; }
+    if(!parts.base && parts.outer){ parts.base = parts.outer; delete parts.outer; }   // 只記了一件襯衫當外層＝當成上身
+    return parts;
+  }
+  function buildTaste(){
+    const good = wearLog.filter(e => (e.rating || 0) >= 4);
+    const src = good.length >= 3 ? good : wearLog;
+    const logs = src.map(e => ({ e, parts: logToParts(e) })).filter(x => x.parts.base && x.parts.bottom);
+    const color = {}, pairs = {}, style = {}, struct = {}, innerIds = new Set();
+    let hat = 0, bag = 0;
+    logs.forEach(({ parts }) => {
+      Object.entries(parts).forEach(([r, it]) => {
+        const cs = it.colors || [];
+        if(cs[0]) color[cs[0]] = (color[cs[0]] || 0) + 1;
+        cs.slice(1).forEach(c => { color[c] = (color[c] || 0) + 0.3; });
+        if(CORE_ROLES.includes(r)) (it.styles || []).slice(0, 1).forEach(st => { style[st] = (style[st] || 0) + 1; });
+      });
+      const ids = Object.values(parts).map(it => it.id);
+      for(let i = 0; i < ids.length; i++) for(let j = i + 1; j < ids.length; j++){ const k = fbPairKey(ids[i], ids[j]); pairs[k] = (pairs[k] || 0) + 1; }
+      const sk = (parts.outer ? 'O' : '') + (parts.mid ? 'M' : '');
+      struct[sk] = (struct[sk] || 0) + 1;
+      if(parts.hat) hat++;
+      if(parts.bag) bag++;
+      if(parts.inner) innerIds.add(parts.inner.id);
+    });
+    const n = logs.length;
+    return { n, logs, color, pairs, style, struct, innerIds, hatRate: n ? hat / n : 0, bagRate: n ? bag / n : 0, maxStyle: Math.max(1, ...Object.values(style)) };
+  }
+  const tasteOn = ctx => !!(ctx && ctx.taste && ctx.taste.n >= 3);
+  // 這個顏色你常不常穿（0–1）：紀錄裡出現越多越高；沒穿過的彩色很低
+  function colorFam(c, ctx){
+    if(!c || !tasteOn(ctx)) return 0.7;
+    const v = ctx.taste.color[c] || 0;
+    if(v >= 3) return 1;
+    if(v >= 1.5) return 0.85;
+    if(v >= 0.9) return 0.7;
+    if(v > 0) return 0.55;
+    return colorClassOf(c) === 'neutral' ? 0.5 : 0.15;
+  }
+  const wornColor = (c, ctx) => colorFam(c, ctx) >= 0.55;
+  // 像你平常的穿法（0–1）：色盤 40%、一起穿過的組合 20%、風格方向 25%、層次結構 15%
+  function habitScore(parts, ctx, axis){
+    if(!tasteOn(ctx)) return 0.6;
+    const t = ctx.taste;
+    let ws = 0, cs = 0;
+    Object.keys(COLOR_AREA).forEach(r => {
+      const it = parts[r];
+      if(!it) return;
+      const c = (it.colors || [])[0];
+      if(!c || c === '多色/花紋') return;
+      ws += COLOR_AREA[r]; cs += COLOR_AREA[r] * colorFam(c, ctx);
+    });
+    const colorFit = ws ? cs / ws : 0.6;
+    const core = CORE_ROLES.map(r => parts[r]).filter(it => it && !it.virtual);
+    let known = 0;
+    for(let i = 0; i < core.length; i++) for(let j = i + 1; j < core.length; j++) if(t.pairs[fbPairKey(core[i].id, core[j].id)]) known++;
+    const pairFit = clamp01(known / 2);
+    const styleFit = axis && axis.main ? clamp01((t.style[axis.main] || 0) / t.maxStyle * 1.2) : 0.5;
+    const sk = (parts.outer ? 'O' : '') + (parts.mid ? 'M' : '');
+    const structFit = clamp01((t.struct[sk] || 0) / t.n * 2.5);
+    return 0.4 * colorFit + 0.2 * pairFit + 0.25 * styleFit + 0.15 * structFit;
+  }
+
+  // ---- 色輪配色（互補、類似、三角、分裂互補、四角），程式內建，不連網路 ----
+  const WHEEL_SCHEMES = [
+    { key: 'analogous', label: '類似色', offs: [30, -30] },
+    { key: 'complementary', label: '互補色', offs: [180] },
+    { key: 'split', label: '分裂互補', offs: [150, 210] },
+    { key: 'triadic', label: '三角配色', offs: [120, 240] },
+    { key: 'tetradic', label: '四角配色', offs: [90, 270] },
+  ];
+  function hueOf(c){ const h = hexToHsl(colorHexOf(c) || ''); return h && h.s >= 0.15 && h.l >= 0.12 && h.l <= 0.92 ? h.h : null; }
+  // 兩個顏色在色輪上的關係（中性色沒有色相，回傳 null）
+  function wheelRelation(a, b){
+    const ha = hueOf(a), hb = hueOf(b);
+    if(ha === null || hb === null || a === b) return null;
+    let d = Math.abs(ha - hb); d = Math.min(d, 360 - d);
+    if(d <= 40) return WHEEL_SCHEMES[0];
+    if(d >= 165) return WHEEL_SCHEMES[1];
+    if(d >= 135) return WHEEL_SCHEMES[2];
+    if(d >= 105) return WHEEL_SCHEMES[3];
+    if(d >= 75) return WHEEL_SCHEMES[4];
+    return null;
+  }
+  // 這套的「色輪基準色」：面積最大的彩色；全身中性色時用你最常穿的彩色
+  function wheelBaseColor(parts, ctx){
+    const area = {};
+    Object.keys(COLOR_AREA).forEach(r => { const it = parts[r]; const c = it && (it.colors || [])[0]; if(c && hueOf(c) !== null) area[c] = (area[c] || 0) + COLOR_AREA[r]; });
+    const top = Object.entries(area).sort((a, b) => b[1] - a[1])[0];
+    if(top) return top[0];
+    if(tasteOn(ctx)){
+      const fav = Object.entries(ctx.taste.color).filter(([c]) => hueOf(c) !== null).sort((a, b) => b[1] - a[1])[0];
+      if(fav) return fav[0];
+    }
+    return null;
+  }
+  // 依色輪配色，從顏色清單裡找出和基準色成某種配色的顏色：[{ c, scheme }]
+  function wheelCandidates(base){
+    const hb = hueOf(base);
+    if(hb === null) return [];
+    const out = [];
+    colorFamilies().forEach(f => {
+      if(f.name === base || f.name === '多色/花紋') return;
+      const sc = wheelRelation(base, f.name);
+      if(sc) out.push({ c: f.name, scheme: sc });
+    });
+    return out;
+  }
+
   function scoreOutfit(parts, ctx){
     const core = CORE_ROLES.map(r => parts[r]).filter(Boolean);
     const st = styleCheck(parts, ctx);
@@ -6928,9 +7061,10 @@
     const matSeason = 0.55 * wx.score + 0.27 * ma.score + 0.18 * ma.season;
     const lk = core.length ? core.reduce((s, it) => s + itemLike(it, ctx), 0) / core.length : 0.5;
     const fr = core.length ? core.reduce((s, it) => s + itemFresh(it, ctx), 0) / core.length : 1;
+    const hb = habitScore(parts, ctx, st.axis);
     const wg = outfitSettings.weights;
-    const sum = (wg.style + wg.fit + wg.color + wg.material + wg.like) || 1;
-    let total = (wg.style * st.score + wg.fit * pr.score + wg.color * co.score + wg.material * matSeason + wg.like * lk) / sum * 100;
+    const sum = ((wg.habit || 0) + wg.style + wg.fit + wg.color + wg.material + wg.like) || 1;
+    let total = ((wg.habit || 0) * hb + wg.style * st.score + wg.fit * pr.score + wg.color * co.score + wg.material * matSeason + wg.like * lk) / sum * 100;
     total -= (1 - fr) * 3;   // 最近剛穿過的稍微往後排（主要靠冷卻）
     const coreIds = core.map(it => it.id);
     const repeated = coreIds.length >= 3 && ctx.recent.some(set => coreIds.every(id => set.has(id)));
@@ -6938,7 +7072,7 @@
     // 你給過的評分：低分組合扣分、高分組合加分
     const fb = feedbackAdjFor(core, ctx);
     total += fb.adj;
-    return { total, comp: { style: st.score, fit: pr.score, color: co.score, material: matSeason, like: lk }, st, pr, co, ma, wx, repeated, fb };
+    return { total, comp: { habit: hb, style: st.score, fit: pr.score, color: co.score, material: matSeason, like: lk }, st, pr, co, ma, wx, repeated, fb };
   }
 
   // ---- 造型類型（避免每套都長一樣）----
@@ -7106,7 +7240,8 @@
       const trial = { ...out, [role]: it };
       const cl = colorLogic(trial);
       const gain = cl.score - baseColor + (cl.echo && cl.echo.regions.includes('acc') ? 0.08 : 0);
-      return 0.45 * itemAxisFit(it, axis) + 0.35 * clamp01(0.6 + gain * 3) + 0.2 * itemLike(it, ctx) - 0.08 * (accUses[it.id] || 0) + fbItemAdj(it, out, ctx);
+      return 0.45 * itemAxisFit(it, axis) + 0.35 * clamp01(0.6 + gain * 3) + 0.2 * itemLike(it, ctx) - 0.08 * (accUses[it.id] || 0) + fbItemAdj(it, out, ctx)
+        + 0.15 * (colorFam((it.colors || [])[0], ctx) - 0.6) + (tasteOn(ctx) && Object.values(out).some(x => ctx.taste.pairs[fbPairKey(it.id, x.id)]) ? 0.05 : 0);
     };
     const bestOf = (slot, role) => {
       let best = null, bs = -1;
@@ -7114,8 +7249,10 @@
       return best ? { it: best, v: bs, role } : null;
     };
     const opts = [];
-    if(!out.hat){ const h = bestOf('hat', 'hat'); if(h){ if(needHat){ out.hat = h.it; used.add(h.it.id); added.push(h); } else opts.push(h); } }
-    if(!out.bag){ const b = bestOf('bag', 'bag'); if(b) opts.push(b); }
+    // 你平常大多會戴帽、背包（紀錄裡一半以上）→ 預設就配，不受主角多寡影響
+    const habitHat = tasteOn(ctx) && ctx.taste.hatRate >= 0.5, habitBag = tasteOn(ctx) && ctx.taste.bagRate >= 0.5;
+    if(!out.hat){ const h = bestOf('hat', 'hat'); if(h){ if(needHat || habitHat){ out.hat = h.it; used.add(h.it.id); added.push(h); } else opts.push(h); } }
+    if(!out.bag){ const b = bestOf('bag', 'bag'); if(b){ if(habitBag){ out.bag = b.it; used.add(b.it.id); added.push(b); } else opts.push(b); } }
     opts.sort((a, b) => b.v - a.v).forEach(o => {
       if(budget <= 0 || o.v < 0.62) return;
       out[o.role] = o.it; used.add(o.it.id); added.push(o); budget--;
@@ -7148,7 +7285,7 @@
   function innerLightsUp(before, c){
     return !!c && ['neutral', 'accent'].includes(before.kind) && !before.bright.length && colorClassOf(c) !== 'neutral';
   }
-  function pickInner(parts, avail, lockedInner, ctx, axis, innerUses){
+  function pickInner(parts, avail, lockedInner, ctx, axis, innerUses, allowNew){
     if(hasInnerAlready(parts)) return null;
     const used = new Set(Object.values(parts).map(it => it.id));
     if(lockedInner && !used.has(lockedInner.id)) return { it: lockedInner, forced: true };
@@ -7165,7 +7302,12 @@
       }
       if(hot && itemWarmth(it) >= 2) v -= 0.1;
       if(it.virtual) v += 0.15 * 0.7 + 0.1 * 0.5 - 0.04 * (innerUses[it.id] || 0);   // 建議色也輪流，不要每套都同一色
-      else v += 0.15 * itemAxisFit(it, axis) + 0.1 * itemLike(it, ctx) - 0.06 * (innerUses[it.id] || 0) + fbItemAdj(it, parts, ctx);
+      else v += 0.15 * itemAxisFit(it, axis) + 0.1 * itemLike(it, ctx) - 0.06 * (innerUses[it.id] || 0) + fbItemAdj(it, parts, ctx)
+        + (tasteOn(ctx) && ctx.taste.innerIds.has(it.id) ? 0.1 : 0);   // 你穿過的內搭
+      // 你常穿的顏色加分、沒穿過的扣分；「探索新組合」反過來，刻意提議一個沒穿過、且符合色輪配色的顏色
+      const fam = colorFam(c, ctx);
+      if(allowNew && it.virtual && wheelPick[c] && !wornColor(c, ctx)) v += 0.2;
+      else v += 0.25 * (fam - 0.6);
       return v;
     };
     let best = null, bs = -1;
@@ -7174,13 +7316,24 @@
     const echoPants = it => { const c = (it.colors || [])[0]; return !!c && c === bottomC && colorClassOf(c) !== 'neutral'; };
     avail.filter(it => isInnerItem(it) && !used.has(it.id) && (innerUses[it.id] || 0) < 2 && !echoPants(it) && !noPairClash([it, ...Object.values(parts)], ctx)).forEach(it => { const v = rate(it); if(v > bs){ bs = v; best = it; } });
     // 建議色：黑白灰、這套裡出現過的顏色（鞋、帽、包、副色），全身中性色時再加幾個點綴色
+    // 有穿搭紀錄時，點綴色只用你穿過的顏色；「探索新組合」另外加入和這套成色輪配色的新顏色
     const palette = new Set(INNER_SUGGEST_NEUTRAL);
     Object.values(parts).forEach(it => (it.colors || []).forEach(c => { if(c !== '多色/花紋' && colorHexOf(c)) palette.add(c); }));
-    if(['neutral', 'accent'].includes(before.kind) && !before.bright.length) INNER_SUGGEST_ACCENT.forEach(c => palette.add(c));
+    const neutralLook = ['neutral', 'accent'].includes(before.kind) && !before.bright.length;
+    if(neutralLook){
+      if(tasteOn(ctx)) Object.keys(ctx.taste.color).filter(c => colorClassOf(c) !== 'neutral' && wornColor(c, ctx) && colorHexOf(c)).forEach(c => palette.add(c));
+      else INNER_SUGGEST_ACCENT.forEach(c => palette.add(c));
+    }
+    if(tasteOn(ctx)) [...palette].forEach(c => { if(!wornColor(c, ctx) && colorClassOf(c) !== 'neutral') palette.delete(c); });
+    const wheelBase = wheelBaseColor(parts, ctx);
+    const wheelPick = {};
+    if(allowNew && wheelBase) wheelCandidates(wheelBase).forEach(x => { if(!wornColor(x.c, ctx)){ wheelPick[x.c] = x.scheme; palette.add(x.c); } });
     let vbest = null, vs = -1;
     [...palette].forEach(c => { const it = virtualInner(c); if(echoPants(it)) return; const v = rate(it); if(v > vs){ vs = v; vbest = it; } });
-    if(best && bs >= vs - 0.03) return { it: best };
-    return vbest ? { it: vbest } : (best ? { it: best } : null);
+    const wheelOf = it => { const c = it && (it.colors || [])[0]; return c && wheelBase ? (wheelPick[c] || wheelRelation(wheelBase, c)) : null; };
+    if(best && bs >= vs - 0.03) return { it: best, wheel: wheelOf(best), wheelBase, isNew: false };
+    if(vbest) return { it: vbest, wheel: wheelOf(vbest), wheelBase, isNew: allowNew && !!wheelPick[vbest.colors[0]] };
+    return best ? { it: best, wheel: wheelOf(best), wheelBase, isNew: false } : null;
   }
 
   // ---- 襪子（每套都給）：優先用衣櫃裡的襪子；沒有更合適的就建議一個顏色（衣櫃外建議）----
@@ -7233,6 +7386,7 @@
       if(rel === 'light' && innerAccent && c !== innerC) v -= 0.1;
       if(it.virtual) v += 0.05 - 0.03 * (sockUses[it.id] || 0);
       else v += 0.08 * itemAxisFit(it, axis) + 0.1 * itemLike(it, ctx) - 0.05 * (sockUses[it.id] || 0) + fbItemAdj(it, parts, ctx);
+      v += 0.15 * (colorFam(c, ctx) - 0.6);
       return v;
     };
     let best = null, bs = -1;
@@ -7243,7 +7397,11 @@
     if(!shorts && parts.bottom) addC((parts.bottom.colors || [])[0]);
     if(parts.shoes) (parts.shoes.colors || []).slice(0, 2).forEach(addC);
     if(innerAccent) addC(innerC);
-    if(['neutral', 'accent'].includes(before.kind) && !before.bright.length) INNER_SUGGEST_ACCENT.forEach(addC);
+    if(['neutral', 'accent'].includes(before.kind) && !before.bright.length){
+      if(tasteOn(ctx)) Object.keys(ctx.taste.color).filter(c => colorClassOf(c) !== 'neutral' && wornColor(c, ctx)).forEach(addC);
+      else INNER_SUGGEST_ACCENT.forEach(addC);
+    }
+    if(tasteOn(ctx)) [...palette].forEach(c => { if(!wornColor(c, ctx) && colorClassOf(c) !== 'neutral') palette.delete(c); });
     let vbest = null, vs = -1;
     [...palette].forEach(c => { const it = virtualSocks(c); const v = rate(it); if(v > vs){ vs = v; vbest = it; } });
     if(best && bs >= vs - 0.03) return { it: best };
@@ -7251,8 +7409,9 @@
   }
 
   // ---- 每批 3 套的分工：最愛／活化少穿／探索新組合 ----
-  const OUTFIT_BATCH_ROLES = ['fav', 'rare', 'explore'];
+  const OUTFIT_BATCH_ROLES = ['classic', 'rare', 'explore'];
   const OUTFIT_ROLE_INFO = {
+    classic: { icon: '⭐', label: '經典變化', desc: '從你評 4–5 星的穿搭換掉 1–2 件' },
     fav: { icon: '❤️', label: '最愛', desc: '符合條件裡，用你比較喜歡、常穿的單品' },
     rare: { icon: '🌱', label: '活化少穿', desc: '分數不輸太多，讓比較少穿的單品出場' },
     explore: { icon: '🧭', label: '探索新組合', desc: '你還沒這樣穿過的組合，風格可以大膽一點' },
@@ -7298,7 +7457,7 @@
     const chosen = [], uses = {};
     const seenPairs = wornPairSet();
     const wg = outfitSettings.weights;
-    const wsum = (wg.style + wg.fit + wg.color + wg.material + wg.like) || 1;
+    const wsum = ((wg.habit || 0) + wg.style + wg.fit + wg.color + wg.material + wg.like) || 1;
     const likeW = Math.max(wg.like, 10);
     const favScore = c => c.total + 2 * likeW / wsum * 100 * c.s.comp.like;   // 喜愛度權重放大 3 倍
     const exploreScore = (c, pageMains) => outfitNovelty(c, seenPairs)
@@ -7314,8 +7473,14 @@
         const pool = sorted.filter(c => !chosen.includes(c) && okUse(c) && chosen.every(x => outfitDiffCount(x, c) >= minDiff));
         if(!pool.length) break;
         const top = pool[0].total;
-        let pick;
-        if(role === 'fav') pick = best(pool, favScore);
+        let pick, pickRole = role;
+        if(role === 'classic'){
+          // 經典變化：從你喜歡的紀錄換掉幾件的組合裡挑；沒有就改用「最愛」
+          const cl = pool.filter(c => c.classicFrom);
+          if(cl.length) pick = best(cl, c => c.total);
+          else { pick = best(pool, favScore); pickRole = 'fav'; }
+        }
+        else if(role === 'fav') pick = best(pool, favScore);
         else if(role === 'rare'){
           const near = pool.filter(c => c.total >= top - 15);
           pick = best(near, c => outfitRarity(c, ctx) + c.total / 1000);
@@ -7326,18 +7491,21 @@
           pick = best(near, c => exploreScore(c, pageMains) + c.total / 1000);
         }
         chosen.push(pick);
-        pick.batchRole = role;
+        pick.batchRole = pickRole;
         DIFF_ROLES.forEach(r => { if(pick.parts[r]) uses[pick.parts[r].id] = (uses[pick.parts[r].id] || 0) + 1; });
       }
       if(chosen.length >= n) break;
     }
-    // 放寬條件後的順序可能亂掉：依挑選順序重新標上分工
-    chosen.forEach((c, i) => { c.batchRole = OUTFIT_BATCH_ROLES[i % 3]; });
     return chosen;
   }
   // 分工的說明（卡片上和搭配理由裡）
   function batchRoleNote(o, ctx){
     const core = coreItems(o.parts);
+    if(o.batchRole === 'classic' && o.classicFrom){
+      const e = o.classicFrom;
+      const md = (e.date || '').slice(5).replace('-', '/');
+      return `改自 ${md} 的穿搭（${e.rating || '-'}★）：${o.classicSwap.map(([a, b]) => `${itemDesc(a)} → ${itemDesc(b)}`).join('、')}`;
+    }
     if(o.batchRole === 'fav'){
       const liked = core.filter(it => itemLike(it, ctx) >= 0.74).map(it => itemDesc(it));
       return liked.length ? `喜愛度高的單品：${liked.slice(0, 3).join('、')}` : '整體喜愛度最高的組合';
@@ -7533,6 +7701,57 @@
     }
     finalCands.sort((a, b) => b.total - a.total);
     finalCands = finalCands.slice(0, 400);
+    // ---- 經典變化：拿你評 4–5 星的紀錄，換掉 1–2 件（冷卻中的那幾件一定換），換成同部位、顏色和風格相近的單品 ----
+    if(tasteOn(ctx)){
+      const pools = { base: bases, mid: mids, outer: outers, bottom: bottoms, shoes };
+      const simItem = (a, b) => {
+        const ca = (a.colors || [])[0], cb = (b.colors || [])[0];
+        let v = ca && ca === cb ? 0.5 : (ca && cb && colorClassOf(ca) === 'neutral' && colorClassOf(cb) === 'neutral') ? 0.25 : 0;
+        const sa = (a.styles || []).slice(0, 2), sb = (b.styles || []).slice(0, 2);
+        if(sa.some(x => sb.includes(x))) v += 0.3;
+        if(a.fit && a.fit === b.fit) v += 0.1;
+        if(a.silhouette && a.silhouette === b.silhouette) v += 0.1;
+        return v;
+      };
+      const classic = [];
+      ctx.taste.logs.forEach(({ e, parts: L }) => {
+        const roles = CORE_ROLES.filter(r => L[r]);
+        if(!roles.includes('base') || !roles.includes('bottom') || !roles.includes('shoes')) return;
+        const ok = r => pools[r].includes(L[r]);
+        const must = roles.filter(r => !ok(r));
+        if(must.length > 3) return;
+        const swapSets = [];
+        if(must.length) swapSets.push(must);
+        if(must.length < 2) roles.filter(ok).forEach(r => swapSets.push([...must, r]));   // 再多換一件，不會整套一樣
+        const logIds = new Set(Object.values(L).map(it => it.id));
+        swapSets.forEach(S => {
+          const opts = S.map(r => pools[r].filter(it => !logIds.has(it.id)).map(it => ({ it, v: simItem(L[r], it) })).sort((a, b) => b.v - a.v).slice(0, 3).map(x => x.it));
+          if(opts.some(o => !o.length)) return;
+          let combos = [[]];
+          opts.forEach(o => { combos = combos.flatMap(c => o.map(it => [...c, it])); });
+          combos.forEach(c => {
+            const p = {};
+            roles.forEach(r => { p[r] = L[r]; });
+            S.forEach((r, i) => { p[r] = c[i]; });
+            if(new Set(Object.values(p).map(it => it.id)).size !== Object.keys(p).length) return;
+            if(!(lay(p.base, 'solo') || lay(p.base, 'inner'))) return;
+            if(!lay(p.base, 'solo') && !p.mid && !p.outer) return;
+            if(p.mid && !lay(p.base, 'inner')) return;
+            if(p.mid && !lay(p.mid, 'mid')) return;
+            if(p.outer && !lay(p.outer, 'outer')) return;
+            if(!hasLockedLayers(p) || !suitOk(p)) return;
+            if(noPairClash(Object.values(p), ctx)) return;
+            if(ctx.fb.banned.has(outfitCoreKey(p))) return;
+            const tol = !weatherBlock(p, ctx.w, 1) ? 1 : !weatherBlock(p, ctx.w, 1.6) ? 1.6 : null;
+            if(tol === null) return;
+            const sc = scoreOutfit(p, ctx);
+            classic.push({ parts: p, total: sc.total - (tol === 1 ? 0 : 8), s: sc, tol, classicFrom: e, classicSwap: S.map(r => [L[r], p[r]]), acc: { hat: L.hat, bag: L.bag } });
+          });
+        });
+      });
+      classic.sort((a, b) => b.total - a.total);
+      finalCands = finalCands.concat(classic.slice(0, 120)).sort((a, b) => b.total - a.total);
+    }
     finalCands.forEach(c => { c.type = lookTypeOf(c.parts, c.s); });
     const picked = pickRoleBatches(finalCands, maxResults || 9, lockedIds, ctx);
     ctx.weatherRelaxed = picked.some(c => c.tol !== 1);
@@ -7543,12 +7762,19 @@
     const accUses = {}, innerUses = {}, sockUses = {};
     const finals = picked.map(c => {
       let base = c.parts;
-      // 內搭：每套都要時，在層次之後補一層
+      // 經典變化：原本那套的帽子、包包還能用就沿用
+      if(c.acc) ['hat', 'bag'].forEach(r => {
+        const it = c.acc[r];
+        if(it && !base[r] && avail.includes(it) && !noPairClash([it, ...Object.values(base)], ctx)) base = { ...base, [r]: it };
+      });
+      // 內搭：每套都要時，在層次之後補一層（探索新組合可以提議一個你沒穿過的色輪配色）
+      let innerPick = null;
       if(state.inner !== 'auto' || lockedInner){
-        const pi = pickInner(base, avail, lockedInner, ctx, c.s.st.axis, innerUses);
+        const pi = pickInner(base, avail, lockedInner, ctx, c.s.st.axis, innerUses, c.batchRole === 'explore');
         if(pi){
           base = { ...base, inner: pi.it };
           innerUses[pi.it.id] = (innerUses[pi.it.id] || 0) + 1;
+          innerPick = pi;
         }
       }
       let parts = addAccessories(base, c.s, avail, lockedAcc, ctx, accUses);
@@ -7559,7 +7785,7 @@
         sockUses[ps.it.id] = (sockUses[ps.it.id] || 0) + 1;
       }
       const s = scoreOutfit(parts, ctx);
-      const o = { parts, list: partsList(parts), total: s.total, comp: s.comp, s, type: c.type, batchRole: c.batchRole };
+      const o = { parts, list: partsList(parts), total: s.total, comp: s.comp, s, type: c.type, batchRole: c.batchRole, classicFrom: c.classicFrom, classicSwap: c.classicSwap };
       o.report = lookReport(o, ctx);
       o.roleNote = batchRoleNote(o, ctx);
       if(s.fb && s.fb.bad.length){
@@ -7572,6 +7798,15 @@
       if(o.roleNote) o.report.reasons.unshift(`${OUTFIT_ROLE_INFO[o.batchRole].label}：${o.roleNote}`);
       if(parts.inner){
         o.innerNote = innerNoteFor(parts, parts.inner);
+        // 色輪配色：標出內搭和這套基準色的關係
+        if(innerPick && innerPick.wheel && innerPick.wheelBase){
+          const cn = x => x.split('/')[0];
+          o.innerNote += `（色輪${innerPick.wheel.label}：${cn(innerPick.wheelBase)} ↔ ${cn(parts.inner.colors[0])}）`;
+        }
+        if(innerPick && innerPick.isNew){
+          o.innerNote = `試試你沒穿過的${parts.inner.colors[0].split('/')[0]}色：` + o.innerNote;
+          o.roleNote = (o.roleNote ? o.roleNote + '；' : '') + `提議新顏色：${parts.inner.name}（${innerPick.wheel ? innerPick.wheel.label : '色輪配色'}）`;
+        }
         o.report.reasons.push(`內搭：${parts.inner.virtual ? `建議${parts.inner.name}（衣櫃外建議）` : itemDesc(parts.inner)}，${o.innerNote}`);
       }
       if(parts.socks){
@@ -7753,7 +7988,7 @@
             ${rp.reasons.map(t => `<p class="otGood text-[11px] leading-relaxed" style="color:#4f6b3f;">✓ ${escapeHtml(t)}</p>`).join('')}
             ${(o.wxGood || []).map(t => `<p class="otGood text-[11px] leading-relaxed" style="color:#4f6b3f;">✓ ${escapeHtml(t)}</p>`).join('')}
             ${o.warn.map(t => `<p class="otWarn text-[11px] leading-relaxed" style="color:var(--rust);">⚠ ${escapeHtml(t)}</p>`).join('')}
-            <p class="text-[10px] mt-1 opacity-80">${bar('風格', cp.style)}${bar('比例', cp.fit)}${bar('顏色', cp.color)}${bar('材質季節', cp.material)}${bar('喜愛', cp.like)}</p>
+            <p class="text-[10px] mt-1 opacity-80">${cp.habit !== undefined ? bar('習慣', cp.habit) : ''}${bar('風格', cp.style)}${bar('比例', cp.fit)}${bar('顏色', cp.color)}${bar('材質季節', cp.material)}${bar('喜愛', cp.like)}</p>
           </div>
         </details>
         <div class="otRate mt-3 pt-2" data-i="${n - 1}" style="border-top:1px dashed rgba(15,27,45,0.15);"></div>
