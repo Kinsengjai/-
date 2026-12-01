@@ -3183,7 +3183,7 @@
     if(!o.silhouette && o.silhouette2){ o.silhouette = o.silhouette2; o.silhouette2 = ''; }
     return o;
   }
-  const FEATURE_OPTIONS = ['口袋','抽繩','拼接','假兩件','Logo','拉鍊','鈕扣','鬆緊帶','連帽','反光','開衩','打褶','抓皺','刷破／破壞'];
+  const FEATURE_OPTIONS = ['口袋','抽繩','拼接','假兩件','高領','Logo','拉鍊','鈕扣','鬆緊帶','連帽','反光','開衩','打褶','抓皺','刷破／破壞'];
   // 拼接（選填，只用於上衣／外套）：花式或顏色只出現在某個部位，例如「黑色素T、前臂拼接橫條紋」的假兩件長袖。
   // 資料：splice = { part: 'forearm' 前臂 | 'sleeve' 整個袖子 | 'hem' 下擺, color?: 顏色名稱, pattern?: 花式 }
   // 只用在卡片與小人圖示，不影響單品本身的主色／花式（自動搭配與評分照舊看主色、花式欄位）
@@ -5138,9 +5138,11 @@
   // 舊紀錄沒有 layerMap 時，依單品的部位與層次設定推斷
   const UPPER_LAYERS = ['outer', 'mid', 'solo', 'inner'];
   const UPPER_LAYER_LABEL = { outer:'外套', mid:'中層', solo:'上衣', inner:'內搭' };
-  function isUpperItem(it){ return !!it && ['top', 'outer'].includes(slotOf(it)); }
+  // 內著（例如高領打底、背心）也算上身，預設放在內搭
+  function isUpperItem(it){ return !!it && ['top', 'outer', 'base'].includes(slotOf(it)); }
   function defaultUpperLayer(it){
     if(slotOf(it) === 'outer') return 'outer';
+    if(slotOf(it) === 'base') return 'inner';
     const l = layersOf(it)[0];
     return UPPER_LAYERS.includes(l) ? l : 'solo';
   }
@@ -5228,6 +5230,10 @@
     return `url(#${id})`;
   }
   // 依部位挑出畫圖要用的單品；上身依這筆紀錄的層次，由外到內排
+  // 高領：設計特徵勾了「高領」，或品名有高領／半高領／mock neck／turtleneck
+  function isHighNeck(it){
+    return !!it && ((it.features || []).includes('高領') || /高領|mock\s*neck|turtle\s*neck/i.test(it.name || ''));
+  }
   function wearFigureParts(entry, defs){
     const ids = entry.itemIds || [];
     const items = ids.map(id => wardrobe.find(w => w.id === id)).filter(Boolean);
@@ -5247,7 +5253,8 @@
         const mainC = (u.it.colors || [])[0];
         const spC = sp && (sp.color || mainC);
         const spFill = sp ? wearFill({ colors: [spC, mainC !== spC ? mainC : null].filter(Boolean), patterns: sp.pattern ? [sp.pattern] : [] }, defs) : null;
-        return { layer: u.layer, fill: fill(u.it), short: categoriesOf(u.it).includes('短袖Tee'), splice: sp ? sp.part : null, spFill };
+        return { layer: u.layer, fill: fill(u.it), short: categoriesOf(u.it).includes('短袖Tee'), splice: sp ? sp.part : null, spFill,
+          shirt: categoriesOf(u.it).includes('襯衫'), high: isHighNeck(u.it), hex: (u.it.colors && u.it.colors.length && colorHexOf(u.it.colors[0])) || '#b9b2a4' };
       }),
       bottom: fill(bottom),
       bottomShort: !!(bottom && categoriesOf(bottom).includes('短褲')),
@@ -5310,10 +5317,23 @@
       if(inner) s += r(13.5, 39.6, 13, mini ? 6.2 : 4.6, 1.6, inner.fill, edge);   // 日曆小圖露多一點，才看得出來
       s += r(13, 21.2, 14, 21, 3.4, f0, edge);
       if(sp0 === 'hem') s += r(13, 37.6, 14, 4.6, 2, spf0, edge);   // 下擺拼接
-      if(['outer', 'mid'].includes(u[0].layer) && u[1]){
+      let neckItem = u[0];   // 脖子露出的是哪一件（決定要不要畫高領）
+      if(u[0].shirt && u[1]){
+        // 襯衫裡面有穿別件：只扣上面兩顆，下方敞開成倒 V 露出裡面那件
+        s += `<path d="M20 29.4 L15.6 42.2 L24.4 42.2 Z" fill="${u[1].fill}"/>`;
+        if(!mini){
+          const btn = hexIsLight(u[0].hex) ? 'rgba(15,27,45,0.45)' : 'rgba(255,255,255,0.75)';
+          s += `<circle cx="20" cy="24.4" r="0.55" fill="${btn}"/><circle cx="20" cy="27.2" r="0.55" fill="${btn}"/>`;
+        }
+        if(u[1].high) neckItem = u[1];
+      }else if(['outer', 'mid'].includes(u[0].layer) && u[1]){
         s += r(17.4, 21.6, 5.2, 20.6, 1.6, u[1].fill);
-        if(['outer', 'mid'].includes(u[1].layer) && u[2]) s += r(19, 21.8, 2, 20.4, 0.8, u[2].fill);
+        if(['outer', 'mid'].includes(u[1].layer) && u[2]){ s += r(19, 21.8, 2, 20.4, 0.8, u[2].fill); if(u[2].high) neckItem = u[2]; }
+        if(neckItem === u[0] && u[1].high) neckItem = u[1];
       }
+      // 外層沒有高領、但裡面某件是高領時，也畫出高領（高領會從領口露出來）
+      if(!neckItem.high){ const h = u.find(x => x.high); if(h) neckItem = h; }
+      if(neckItem.high) s += r(17.2, 19.4, 5.6, 3.8, 1.6, neckItem.fill, edge);
     }else{
       s += r(10, 22.2, 2.8, 15, 1.4, WEAR_FIG_SKIN) + r(27.2, 22.2, 2.8, 15, 1.4, WEAR_FIG_SKIN);
     }
