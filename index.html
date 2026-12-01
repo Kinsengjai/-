@@ -694,7 +694,7 @@
 
 <!-- Detail Modal -->
 <div id="detailModal" class="hidden fixed inset-0 z-50 flex items-end sm:items-center justify-center p-4" style="background:rgba(0,0,0,0.6);">
-  <div id="detailModalContent" class="tag-card stitch-edge p-5 w-full max-w-sm rise-in" style="max-height:88vh; overflow-y:auto;"></div>
+  <div id="detailModalContent" class="tag-card stitch-edge p-5 w-full max-w-sm rise-in" style="max-height:88vh; overflow-y:auto; overscroll-behavior:contain; -webkit-overflow-scrolling:touch;"></div>
 </div>
 
 <script>
@@ -1797,6 +1797,38 @@
   detailModal.addEventListener('click', (e)=>{
     if(e.target === detailModal) closeDetail();
   });
+
+  // ---------- 編輯視窗開啟時鎖住背景主頁，避免手指滑到後面的頁面、讓視窗裡的按鈕位置跑掉 ----------
+  // 做法：視窗一打開就把 body 固定在目前位置（記住捲動位置），關閉時再還原；
+  // 用 MutationObserver 監看 detailModal 的 hidden，所有開關視窗的地方都會自動套用，不必逐一修改
+  let modalScrollLockY = null;
+  function lockPageScroll(){
+    if(modalScrollLockY !== null) return;   // 已經鎖住（視窗內容直接換頁時不重複鎖）
+    modalScrollLockY = window.scrollY || window.pageYOffset || 0;
+    const b = document.body.style;
+    b.position = 'fixed';
+    b.top = `-${modalScrollLockY}px`;
+    b.left = '0';
+    b.right = '0';
+    b.width = '100%';
+    b.overflow = 'hidden';
+  }
+  function unlockPageScroll(){
+    if(modalScrollLockY === null) return;
+    const y = modalScrollLockY;
+    modalScrollLockY = null;
+    const b = document.body.style;
+    b.position = ''; b.top = ''; b.left = ''; b.right = ''; b.width = ''; b.overflow = '';
+    window.scrollTo(0, y);
+  }
+  function syncModalScrollLock(){
+    if(detailModal.classList.contains('hidden')) unlockPageScroll(); else lockPageScroll();
+  }
+  new MutationObserver(syncModalScrollLock).observe(detailModal, { attributes: true, attributeFilter: ['class'] });
+  // 在半透明背景上滑動時不要帶動任何東西（視窗內容本身仍可正常捲動）
+  detailModal.addEventListener('touchmove', (e)=>{
+    if(!detailModalContent.contains(e.target)) e.preventDefault();
+  }, { passive: false });
 
   // ---------- 資料備份／還原（用於搬移 Safari 分頁 ↔ 加到主畫面 之間各自獨立的 localStorage）----------
   const LAST_BACKUP_KEY = 'wardrobeLedgerLastBackup';
@@ -3068,7 +3100,9 @@
     return SLOT_LABELS[slotOf(it)];
   }
   function wardrobeShapeLine(it){
-    const bits = SINGLE_ATTRS.filter(a => it[a.key]).map(a => `${a.label.replace(/（.*）/, '')} ${escapeHtml(it[a.key])}`);
+    const bits = SINGLE_ATTRS.filter(a => it[a.key] && a.key !== 'silhouette2').map(a => a.key === 'silhouette'
+      ? `輪廓 ${escapeHtml(it.silhouette)}${it.silhouette2 ? `（次 ${escapeHtml(it.silhouette2)}）` : ''}`
+      : `${a.label.replace(/（.*）/, '')} ${escapeHtml(it[a.key])}`);
     const feat = (it.features && it.features.length) ? `<p class="text-[11px] mt-0.5 opacity-70">設計特徵：${escapeHtml(it.features.join('、'))}</p>` : '';
     return (bits.length ? `<p class="text-[11px] mt-0.5 opacity-70">${bits.join('・')}</p>` : '') + feat;
   }
@@ -3101,12 +3135,46 @@
   // 版型／輪廓／衣長／視覺存在感／穿搭定位／搭配難度（單選）＋設計特徵（可複選、可自訂）
   const SINGLE_ATTRS = [
     { key:'fit', label:'版型', opts:['合身','標準','寬鬆','Oversized'] },
-    { key:'silhouette', label:'輪廓', opts:['直筒','繭型','A字','H型','錐形'] },
+    { key:'silhouette', label:'主要輪廓', opts:['直筒','繭型','A字','H型','錐形','Boxy'], sil:true },
+    { key:'silhouette2', label:'次要輪廓（選填）', opts:['直筒','繭型','A字','H型','錐形','Boxy'], sil:true },
     { key:'garmentLen', label:'衣長（上衣／外套／褲長）', opts:['短版','一般','長版'] },
     { key:'presence', label:'視覺存在感', opts:['低','中','高'] },
     { key:'role', label:'穿搭定位', opts:['基礎單品','主角單品','輔助單品'] },
     { key:'difficulty', label:'搭配難度', opts:['低','中','高'] },
   ];
+  // 輪廓：上身（上衣／外套）與下身（褲子）分開判斷，各自有自己的選項；
+  // 主要輪廓沿用舊欄位 silhouette（舊資料自動視為主要輪廓，不需轉換），次要輪廓存在 silhouette2（選填）
+  const SIL_OPTIONS = {
+    upper: ['直筒','H型','A字','繭型','錐形','Boxy'],
+    lower: ['直筒','錐形','A字','繭型'],
+  };
+  const SIL_GROUP_LABEL = { upper:'上身', lower:'下身' };
+  // 部位 → 輪廓分組：外層／上身＝upper，下身＝lower，其他（帽、襪、配件、內著、未指定）＝any（顯示全部選項）
+  function silGroupOfSlot(slot){
+    if(slot === 'top' || slot === 'outer') return 'upper';
+    if(slot === 'bottom') return 'lower';
+    return 'any';
+  }
+  function silGroupOf(it){
+    const derived = slotOfCategories(categoriesOf(it));
+    if(derived === 'sport' && !it.slot) return 'any';
+    return silGroupOfSlot(slotOf(it));
+  }
+  function silOptionsFor(group){
+    if(SIL_OPTIONS[group]) return SIL_OPTIONS[group];
+    return [...new Set([...SIL_OPTIONS.upper, ...SIL_OPTIONS.lower])];
+  }
+  // 這個輪廓值適不適合這件單品的部位（批次標記混選上下身時用）
+  function silValidFor(it, v){
+    const g = silGroupOf(it);
+    return g === 'any' || silOptionsFor(g).includes(v);
+  }
+  // 次要輪廓不能和主要輪廓相同；只有次要沒有主要時，把次要升為主要
+  function normalizeSil(o){
+    if(o.silhouette2 && o.silhouette2 === o.silhouette) o.silhouette2 = '';
+    if(!o.silhouette && o.silhouette2){ o.silhouette = o.silhouette2; o.silhouette2 = ''; }
+    return o;
+  }
   const FEATURE_OPTIONS = ['口袋','抽繩','拼接','Logo','拉鍊','鈕扣','鬆緊帶','連帽','反光','開衩','打褶','抓皺','刷破／破壞'];
   const FUNCTION_OPTIONS = ['防潑水','防水','防風','排汗速乾','透氣','抗UV','保暖發熱'];
 
@@ -3232,7 +3300,7 @@
 
   // ---------- 單品種類：衣物／鞋子／包包／飾品，各自有不同的屬性與評分標準 ----------
   const KIND_CONFIG = {
-    apparel: { label:'衣物', unit:'件', fields:['colors','patterns','materials','seasons','styles','warmth','functions','slot','layers','outfitOk','fit','silhouette','garmentLen','features','presence','role','difficulty'], mainSub:true },
+    apparel: { label:'衣物', unit:'件', fields:['colors','patterns','materials','seasons','styles','warmth','functions','slot','layers','outfitOk','fit','silhouette','silhouette2','garmentLen','features','presence','role','difficulty'], mainSub:true },
     shoes:   { label:'鞋子', unit:'雙', fields:['colors','types','materials','styles','functions','presence','role','difficulty'], mainSub:true, scoreMainSub:true },
     bag:     { label:'包包', unit:'個', fields:['colors','types','materials','styles','features','presence','role','difficulty'], mainSub:true },
     jewelry: { label:'飾品', unit:'件', fields:['colors','types','materials','presence','role','difficulty'], mainSub:true },
@@ -3379,7 +3447,7 @@
 
   // 屬性狀態：表單裡暫存所有可能的欄位；鞋子的色系分成主色（單選）與副色
   function newAttrState(){
-    return { colors:[], colorMain:[], colorSubs:[], patterns:[], materials:[], seasons:[], styles:[], types:[], functions:[], warmth:[], slot:[], layers:[], outfitOk:[], features:[], fit:[], silhouette:[], garmentLen:[], presence:[], role:[], difficulty:[] };
+    return { colors:[], colorMain:[], colorSubs:[], patterns:[], materials:[], seasons:[], styles:[], types:[], functions:[], warmth:[], slot:[], layers:[], outfitOk:[], features:[], fit:[], silhouette:[], silhouette2:[], garmentLen:[], presence:[], role:[], difficulty:[] };
   }
   function attrStateFromItem(it){
     const st = newAttrState();
@@ -3399,12 +3467,13 @@
   // cats（選填）：用來判斷「部位指定」與「層次」是否還適用（換了類別就清掉）
   function attrStateToFields(st, kind, cats){
     const cfg = KIND_CONFIG[kind];
-    const f = { colors:[], patterns:[], materials:[], seasons:[], styles:[], types:[], functions:[], warmth:0, slot:'', layers:[], outfitOk:null, features:[], fit:'', silhouette:'', garmentLen:'', presence:'', role:'', difficulty:'' };
+    const f = { colors:[], patterns:[], materials:[], seasons:[], styles:[], types:[], functions:[], warmth:0, slot:'', layers:[], outfitOk:null, features:[], fit:'', silhouette:'', silhouette2:'', garmentLen:'', presence:'', role:'', difficulty:'' };
     if(cfg.fields.includes('colors')){
       f.colors = cfg.mainSub ? [...st.colorMain, ...st.colorSubs.filter(c => !st.colorMain.includes(c))] : [...st.colors];
     }
     ['patterns','materials','seasons','styles','types','functions','features'].forEach(k => { if(cfg.fields.includes(k)) f[k] = [...st[k]]; });
     SINGLE_ATTRS.forEach(a => { if(cfg.fields.includes(a.key)) f[a.key] = st[a.key][0] || ''; });
+    normalizeSil(f);
     if(cfg.fields.includes('warmth') && st.warmth[0]) f.warmth = parseInt(st.warmth[0]);
     if(cfg.fields.includes('slot')){
       const derived = cats ? slotOfCategories(cats) : null;
@@ -3464,7 +3533,14 @@
     if(showWx && want('warmth')) html += block('保暖度（單選，天氣搭配會用到）', 'WarmthPicker');
     if(showWx && want('functions')) html += block('機能（可複選）', 'FunctionPicker');
     if(showWx && want('features')) html += block('設計特徵（可複選）', 'FeaturePicker');
-    SINGLE_ATTRS.forEach(a => { if(showWx && want(a.key)) html += block(a.label + '（單選）', 'Single_' + a.key); });
+    const silGroup = (panelOpts && panelOpts.silGroup) || silGroupOfSlot(effSlot);
+    const silTag = SIL_GROUP_LABEL[silGroup] ? `・${SIL_GROUP_LABEL[silGroup]}` : '';
+    SINGLE_ATTRS.forEach(a => {
+      if(!(showWx && want(a.key))) return;
+      const lbl = a.sil ? `${a.label.replace(/（.*）/, '')}（單選${silTag}${a.key === 'silhouette2' ? '，選填' : ''}）` : a.label + '（單選）';
+      html += block(lbl, 'Single_' + a.key);
+    });
+    if(showWx && want('silhouette') && silGroup === 'any') html += `<p class="text-[10px] opacity-50 -mt-1 leading-relaxed">輪廓會依部位顯示：上身（上衣／外套）與下身（褲子）的選項不同</p>`;
     const showOutfitOk = showWx && want('outfitOk') && sportItem;
     if(showOutfitOk) html += block('可否穿搭用（運動用品，單選）', 'OutfitOkPicker');
     const showSlot = showWx && want('slot') && sportItem && outfitYes;
@@ -3492,8 +3568,18 @@
     if(showWx && want('warmth')) renderChipPicker(prefix + 'WarmthPicker', WARMTH_OPTIONS, st.warmth, null, { single: true });
     if(showWx && want('functions')) renderChipPicker(prefix + 'FunctionPicker', toOptions(FUNCTION_OPTIONS), st.functions);
     if(showWx && want('features')) renderChipPicker(prefix + 'FeaturePicker', featureOptions, st.features, FEATURE_ADD);
-    SINGLE_ATTRS.forEach(a => { if(showWx && want(a.key)) renderChipPicker(prefix + 'Single_' + a.key, toOptions(a.opts), st[a.key], null, { single: true, allowClear: true }); });
     const rerender = () => renderAttrPanel(containerId, prefix, getCategories, st, panelOpts);
+    if(st.silhouette2[0] && st.silhouette2[0] === st.silhouette[0]) st.silhouette2.length = 0;
+    SINGLE_ATTRS.forEach(a => {
+      if(!(showWx && want(a.key))) return;
+      if(a.sil){
+        // 次要輪廓不列出已選為主要的那個；改了主要輪廓就重畫，讓次要選項跟著更新
+        const opts = silOptionsFor(silGroup).filter(v => a.key !== 'silhouette2' || v !== st.silhouette[0]);
+        renderChipPicker(prefix + 'Single_' + a.key, toOptions(opts), st[a.key], null, { single: true, allowClear: true, onChange: a.key === 'silhouette' ? rerender : undefined });
+      }else{
+        renderChipPicker(prefix + 'Single_' + a.key, toOptions(a.opts), st[a.key], null, { single: true, allowClear: true });
+      }
+    });
     if(showOutfitOk) renderChipPicker(prefix + 'OutfitOkPicker', [{ value:'yes', label:'可以用來搭配' }, { value:'no', label:'只在運動時穿' }], st.outfitOk, null, { single: true, onChange: rerender });
     if(showSlot) renderChipPicker(prefix + 'SlotPicker', SLOT_PICK_OPTIONS, st.slot, null, { single: true, onChange: rerender });
     if(showLayers) renderChipPicker(prefix + 'LayerPicker', LAYER_PICK_OPTIONS, st.layers, null, { ranked: true });
@@ -3815,19 +3901,26 @@
       </div>
     `;
     detailModal.classList.remove('hidden');
-    renderAttrPanel('wbAttrPanel', 'wb', () => cats, st);
+    const silGroups = [...new Set(items.map(silGroupOf))];
+    renderAttrPanel('wbAttrPanel', 'wb', () => cats, st, { silGroup: silGroups.length === 1 ? silGroups[0] : 'any' });
 
     document.getElementById('wbCancelBtn').addEventListener('click', closeDetail);
     document.getElementById('wbApplyBtn').addEventListener('click', ()=>{
       const add = attrStateToFields(st, kind, cats);
-      if(!Object.values(add).some(a => a.length) && !add.warmth && !add.slot && add.outfitOk === null){
+      if(!Object.values(add).some(a => a && a.length) && !add.warmth && !add.slot && add.outfitOk === null){
         alert('請至少選一個要加上的標記');
         return;
       }
       const n = items.length;
       wardrobe.forEach(it => {
         if(!wardrobeSelectedIds.has(it.id)) return;
-        SINGLE_ATTRS.forEach(a => { if(add[a.key]) it[a.key] = add[a.key]; });
+        SINGLE_ATTRS.forEach(a => {
+          if(!add[a.key]) return;
+          if(a.sil && !silValidFor(it, add[a.key])) return;   // 例如 Boxy 不寫到褲子上
+          it[a.key] = add[a.key];
+        });
+        if(it.silhouette2 && it.silhouette2 === it.silhouette) delete it.silhouette2;
+        if(!it.silhouette && it.silhouette2){ it.silhouette = it.silhouette2; delete it.silhouette2; }
         ['patterns', 'materials', 'seasons', 'styles', 'types', 'functions', 'features'].forEach(k => {
           if(!add[k].length) return;
           const cur = Array.isArray(it[k]) ? it[k] : [];
