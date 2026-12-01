@@ -3346,7 +3346,7 @@
 
   const TYPE_BASE = {
     shoes:   ['跑鞋','復古跑鞋','老爹鞋','休閒球鞋','帆布鞋','板鞋','籃球鞋','登山鞋','越野跑鞋','靴子','皮鞋/樂福鞋','涼鞋/拖鞋'],
-    bag:     ['托特包','斜背包','雙肩包','腰包/胸包','肩背包','手提包','郵差包','水桶包','錢包/卡夾'],
+    bag:     ['托特包','斜背包','弓箭包','雙肩包','腰包/胸包','肩背包','手提包','郵差包','水桶包','錢包/卡夾'],
     jewelry: ['手鍊','項鍊','戒指','耳環','胸針','髮飾','手錶','腳鍊'],
     hat:     ['棒球帽','老帽','五分割帽','跑步帽','漁夫帽','針織帽','遮陽帽','貝雷帽'],
     accessory: ['皮帶','圍巾','手套','領帶','袖套'],
@@ -5234,6 +5234,17 @@
   function isHighNeck(it){
     return !!it && ((it.features || []).includes('高領') || /高領|mock\s*neck|turtle\s*neck/i.test(it.name || ''));
   }
+  // 包包畫法：手提（托特包、手提包、水桶包）／胸前（弓箭包、腰包／胸包）／後背（雙肩包）／側背（郵差包、斜背包、肩背包與其他）；錢包／卡夾不畫
+  function bagStyleOf(it){
+    if(!it) return null;
+    const t = it.types || [];
+    if(t.includes('弓箭包') || /弓箭包|sling/i.test(it.name || '')) return 'chest';
+    if(t.some(x => ['托特包', '手提包', '水桶包'].includes(x)) || /tote|托特/i.test(it.name || '')) return 'hand';
+    if(t.includes('腰包/胸包')) return 'chest';
+    if(t.includes('雙肩包') || /後背包|backpack/i.test(it.name || '')) return 'back';
+    if(t.length && t.every(x => x === '錢包/卡夾')) return null;
+    return 'side';
+  }
   function wearFigureParts(entry, defs){
     const ids = entry.itemIds || [];
     const items = ids.map(id => wardrobe.find(w => w.id === id)).filter(Boolean);
@@ -5261,6 +5272,7 @@
       socks: fill(first('socks')),
       shoes: fill(first('shoes')),
       bag: fill(first('bag')),
+      bagStyle: bagStyleOf(first('bag')),
     };
   }
   // 小人形 SVG（扁平可愛風：圓頭不畫頭髮、豆豆眼、腮紅、圓角色塊、無描邊）；viewBox 40×72
@@ -5337,11 +5349,29 @@
     }else{
       s += r(10, 22.2, 2.8, 15, 1.4, WEAR_FIG_SKIN) + r(27.2, 22.2, 2.8, 15, 1.4, WEAR_FIG_SKIN);
     }
-    // 包包：斜背帶＋圓角包身（掛在左側）
-    if(p.bag){
-      s += `<path d="M26.4 22 L13.6 37.6" stroke="${p.bag.startsWith('url') ? 'rgba(60,45,35,0.8)' : p.bag}" stroke-width="1.1" stroke-linecap="round" fill="none"/>`;
-      s += r(7.6, 35.2, 8.4, 7.6, 2.2, p.bag);
-      s += r(7.6, 35.2, 8.4, 3.2, 1.6, 'rgba(0,0,0,0.12)');
+    // 包包：依類型畫成側背／手提／胸前／後背
+    if(p.bag && p.bagStyle){
+      const strapC = p.bag.startsWith('url') ? 'rgba(60,45,35,0.8)' : p.bag;
+      const strap = d => `<path d="${d}" stroke="${strapC}" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round" fill="none"/>`;
+      if(p.bagStyle === 'hand'){
+        // 托特包：提把握在右手，包身垂在右腳旁
+        s += r(25, 40.4, 7.6, 8.6, 1.4, p.bag, edge);
+        s += strap('M26.6 40.6 Q26.8 36.6 28.6 36.6 Q30.4 36.6 30.8 40.6');
+        s += `<circle cx="28.6" cy="38.2" r="1.35" fill="${WEAR_FIG_SKIN}"/>`;   // 手蓋在提把上
+      }else if(p.bagStyle === 'chest'){
+        // 弓箭包：背帶從左肩斜到右腰，包身斜掛在胸前
+        s += strap('M14.2 22.2 L26.2 37.4');
+        s += `<rect x="15.2" y="26.6" width="9.6" height="5" rx="2.2" fill="${p.bag}" ${edge} transform="rotate(-38 20 29.1)"/>`;
+        s += `<rect x="15.2" y="26.6" width="9.6" height="2" rx="1" fill="rgba(0,0,0,0.12)" transform="rotate(-38 20 29.1)"/>`;
+      }else if(p.bagStyle === 'back'){
+        // 雙肩包：從正面只看得到兩條肩帶
+        s += strap('M16 21.8 L15.6 34') + strap('M24 21.8 L24.4 34');
+      }else{
+        // 郵差包等：背帶從右肩斜到左腰，包身掛在左側
+        s += strap('M26.4 22 L13.6 37.6');
+        s += r(7.6, 35.2, 8.4, 7.6, 2.2, p.bag);
+        s += r(7.6, 35.2, 8.4, 3.2, 1.6, 'rgba(0,0,0,0.12)');
+      }
     }
     return `<svg viewBox="0 0 40 72" width="${w}" height="${h}" aria-hidden="true" style="display:block;">${defs.length ? `<defs>${defs.join('')}</defs>` : ''}${s}</svg>`;
   }
