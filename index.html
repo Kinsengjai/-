@@ -3109,6 +3109,8 @@
     const bits = SINGLE_ATTRS.filter(a => it[a.key] && a.key !== 'silhouette2').map(a => a.key === 'silhouette'
       ? `輪廓 ${escapeHtml(it.silhouette)}${it.silhouette2 ? `（次 ${escapeHtml(it.silhouette2)}）` : ''}`
       : `${a.label.replace(/（.*）/, '')} ${escapeHtml(it[a.key])}`);
+    const sp = spliceOf(it);
+    if(sp) bits.push(`拼接 ${SPLICE_PART_LABEL[sp.part]}${sp.color ? ' ' + escapeHtml(sp.color) : ''}${sp.pattern ? ' ' + escapeHtml(sp.pattern) : ''}`);
     const feat = (it.features && it.features.length) ? `<p class="text-[11px] mt-0.5 opacity-70">設計特徵：${escapeHtml(it.features.join('、'))}</p>` : '';
     return (bits.length ? `<p class="text-[11px] mt-0.5 opacity-70">${bits.join('・')}</p>` : '') + feat;
   }
@@ -3181,7 +3183,16 @@
     if(!o.silhouette && o.silhouette2){ o.silhouette = o.silhouette2; o.silhouette2 = ''; }
     return o;
   }
-  const FEATURE_OPTIONS = ['口袋','抽繩','拼接','Logo','拉鍊','鈕扣','鬆緊帶','連帽','反光','開衩','打褶','抓皺','刷破／破壞'];
+  const FEATURE_OPTIONS = ['口袋','抽繩','拼接','假兩件','Logo','拉鍊','鈕扣','鬆緊帶','連帽','反光','開衩','打褶','抓皺','刷破／破壞'];
+  // 拼接（選填，只用於上衣／外套）：花式或顏色只出現在某個部位，例如「黑色素T、前臂拼接橫條紋」的假兩件長袖。
+  // 資料：splice = { part: 'forearm' 前臂 | 'sleeve' 整個袖子 | 'hem' 下擺, color?: 顏色名稱, pattern?: 花式 }
+  // 只用在卡片與小人圖示，不影響單品本身的主色／花式（自動搭配與評分照舊看主色、花式欄位）
+  const SPLICE_PARTS = [{ value:'forearm', label:'前臂（假兩件）' }, { value:'sleeve', label:'整個袖子' }, { value:'hem', label:'下擺' }];
+  const SPLICE_PART_LABEL = { forearm:'前臂', sleeve:'袖子', hem:'下擺' };
+  function spliceOf(it){
+    const sp = it && it.splice;
+    return (sp && SPLICE_PART_LABEL[sp.part]) ? sp : null;
+  }
   const FUNCTION_OPTIONS = ['防潑水','防水','防風','排汗速乾','透氣','抗UV','保暖發熱'];
 
   // ---------- 單品狀態：可穿／待洗／暫時不能穿／已出清 ----------
@@ -3664,6 +3675,15 @@
           <div id="wdOriginPicker" class="flex gap-2"></div>
         </div>
         <div id="wdAttrPanel" class="space-y-3"></div>
+        <div id="wdSpliceBox" class="rounded-lg p-3 space-y-2" style="background:rgba(15,27,45,0.04);">
+          <label class="block text-xs opacity-60">拼接（選填）：有某個部位是不同顏色或花式嗎？</label>
+          <div id="wdSplicePart" class="flex flex-wrap gap-1.5"></div>
+          <div id="wdSpliceMore" class="space-y-2">
+            <div><label class="block text-[11px] opacity-50 mb-1">拼接部位的顏色</label><div id="wdSpliceColor" class="flex flex-wrap gap-1.5"></div></div>
+            <div><label class="block text-[11px] opacity-50 mb-1">拼接部位的花式</label><div id="wdSplicePattern" class="flex flex-wrap gap-1.5"></div></div>
+          </div>
+          <p class="text-[10px] opacity-50 leading-relaxed">主色、花式請填整體看起來的樣子（例如黑色素T）；這裡只記拼接的部位，小人圖示會照著畫。</p>
+        </div>
         <div id="wdSuitBox" class="rounded-lg p-3 space-y-2" style="background:rgba(15,27,45,0.04);">
           <label class="block text-xs opacity-60">套裝（選填）：和哪一件是一組？</label>
           <select id="wdSuit" class="w-full px-3 py-2.5 rounded-lg text-sm" style="${inputStyle}"></select>
@@ -3705,7 +3725,19 @@
       if(suitSelect.value !== suitState.id) suitState.id = '';
       paintSuitName();
     }
-    const refreshWdAttr = () => { renderAttrPanel('wdAttrPanel', 'wd', () => sel.categories, attr); paintSuit(); };
+    // 拼接：只有上衣／外套顯示
+    const exSp = spliceOf(existing);
+    const spl = { part: exSp ? [exSp.part] : [], color: exSp && exSp.color ? [exSp.color] : [], pattern: exSp && exSp.pattern ? [exSp.pattern] : [] };
+    function spliceAllowed(){ return ['top', 'outer'].includes(slotOfCategories(sel.categories)); }
+    function paintSplice(){
+      const box = document.getElementById('wdSpliceBox');
+      box.style.display = spliceAllowed() ? '' : 'none';
+      document.getElementById('wdSpliceMore').style.display = spl.part.length ? '' : 'none';
+    }
+    renderChipPicker('wdSplicePart', SPLICE_PARTS, spl.part, null, { single: true, allowClear: true, onChange: paintSplice });
+    renderChipPicker('wdSpliceColor', colorOptions, spl.color, null, { single: true, allowClear: true });
+    renderChipPicker('wdSplicePattern', patternOptions, spl.pattern, null, { single: true, allowClear: true });
+    const refreshWdAttr = () => { renderAttrPanel('wdAttrPanel', 'wd', () => sel.categories, attr); paintSuit(); paintSplice(); };
     renderTagPicker('wdCategoryPicker', sel.categories, refreshWdAttr);
     renderOriginPicker('wdOriginPicker', origin);
     refreshWdAttr();
@@ -3754,6 +3786,15 @@
       // 套裝：非衣物一律解除；否則依選單設定（雙方同步）
       const suitTo = kindOfCategories(data.categories) === 'apparel' ? suitState.id : '';
       setSuit(savedId, suitTo, document.getElementById('wdSuitName').value);
+      // 拼接：選了部位才存；換成不是上衣／外套就移除
+      const savedIt = wardrobe.find(w => w.id === savedId);
+      if(savedIt){
+        if(spliceAllowed() && spl.part[0]){
+          savedIt.splice = { part: spl.part[0] };
+          if(spl.color[0]) savedIt.splice.color = spl.color[0];
+          if(spl.pattern[0]) savedIt.splice.pattern = spl.pattern[0];
+        }else delete savedIt.splice;
+      }
       saveWardrobe(wardrobe);
       renderWardrobe();
       closeDetail();
@@ -5199,7 +5240,15 @@
     const fill = it => wearFill(it, defs);
     return {
       hat: fill(first('hat')),
-      upper: upper.map(u => ({ layer: u.layer, fill: fill(u.it), short: categoriesOf(u.it).includes('短袖Tee') })),
+      upper: upper.map(u => {
+        const sp = spliceOf(u.it);
+        // 拼接部位的填色：沒選顏色就沿用主色，沒選花式就是素色
+        // 條紋等線條顏色用衣服主色（例如黑T＋白色條紋前臂 → 黑白條紋）；兩者同色時自動取對比色
+        const mainC = (u.it.colors || [])[0];
+        const spC = sp && (sp.color || mainC);
+        const spFill = sp ? wearFill({ colors: [spC, mainC !== spC ? mainC : null].filter(Boolean), patterns: sp.pattern ? [sp.pattern] : [] }, defs) : null;
+        return { layer: u.layer, fill: fill(u.it), short: categoriesOf(u.it).includes('短袖Tee'), splice: sp ? sp.part : null, spFill };
+      }),
       bottom: fill(bottom),
       bottomShort: !!(bottom && categoriesOf(bottom).includes('短褲')),
       socks: fill(first('socks')),
@@ -5244,13 +5293,23 @@
     if(p.shoes) s += r(13.4, 60.2, 6.4, 3.4, 1.7, p.shoes, edge) + r(20.2, 60.2, 6.4, 3.4, 1.7, p.shoes, edge);
     // 上身：最外層畫整件；外套或中層會敞開，露出裡面一層（再裡面一層畫成更窄的一條）
     const u = p.upper;
-    const arm = (x, short, fill) => short
-      ? r(x, 22.2, 3.6, 6.4, 1.8, fill, edge) + r(x + 0.4, 27.4, 2.8, 10.2, 1.4, WEAR_FIG_SKIN)
-      : r(x, 22.2, 3.6, 15.2, 1.8, fill, edge) + `<circle cx="${x + 1.8}" cy="38.2" r="1.35" fill="${WEAR_FIG_SKIN}"/>`;
+    const arm = (x, short, fill, sp, spFill) => {
+      if(short) return r(x, 22.2, 3.6, 6.4, 1.8, fill, edge) + r(x + 0.4, 27.4, 2.8, 10.2, 1.4, WEAR_FIG_SKIN);
+      const hand = `<circle cx="${x + 1.8}" cy="38.2" r="1.35" fill="${WEAR_FIG_SKIN}"/>`;
+      if(sp === 'sleeve') return r(x, 22.2, 3.6, 15.2, 1.8, spFill, edge) + hand;
+      // 前臂拼接：上臂畫主色（像短袖），前臂畫拼接的顏色／花式
+      if(sp === 'forearm') return r(x, 27.2, 3.6, 10.2, 1.8, spFill, edge) + r(x, 22.2, 3.6, 6.8, 1.8, fill, edge) + hand;
+      return r(x, 22.2, 3.6, 15.2, 1.8, fill, edge) + hand;
+    };
     if(u.length){
       const f0 = u[0].fill, sh = u[0].short;
-      s += arm(9.6, sh, f0) + arm(26.8, sh, f0);
+      const sp0 = u[0].splice, spf0 = u[0].spFill;
+      s += arm(9.6, sh, f0, sp0, spf0) + arm(26.8, sh, f0, sp0, spf0);
+      // 有內搭（而且內搭不是最外層）時，下擺露出一小截內搭
+      const inner = u.find((x, i) => i > 0 && x.layer === 'inner');
+      if(inner) s += r(13.5, 39.6, 13, mini ? 6.2 : 4.6, 1.6, inner.fill, edge);   // 日曆小圖露多一點，才看得出來
       s += r(13, 21.2, 14, 21, 3.4, f0, edge);
+      if(sp0 === 'hem') s += r(13, 37.6, 14, 4.6, 2, spf0, edge);   // 下擺拼接
       if(['outer', 'mid'].includes(u[0].layer) && u[1]){
         s += r(17.4, 21.6, 5.2, 20.6, 1.6, u[1].fill);
         if(['outer', 'mid'].includes(u[1].layer) && u[2]) s += r(19, 21.8, 2, 20.4, 0.8, u[2].fill);
