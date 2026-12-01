@@ -5092,21 +5092,55 @@
   // 一套穿搭裡的單品：由外到內、由上到下排好，每個部位一行（同部位只在第一行標部位名稱）
   const WEAR_SLOT_ORDER = ['outer', 'top', 'bottom', 'shoes', 'hat', 'socks', 'bag', 'jewelry', 'accessory', 'base', 'sport', 'none'];
   const WEAR_SLOT_SHORT = { outer:'外層', top:'上身', bottom:'下身', shoes:'鞋', hat:'帽', socks:'襪', bag:'包', jewelry:'飾品', accessory:'配件', base:'內著', sport:'運動', none:'其他' };
-  function wearItemsOrdered(ids){
-    return ids
-      .map((id, i) => { const it = wardrobe.find(w => w.id === id); return { id, it, slot: it ? slotOf(it) : 'none', i }; })
-      .sort((a, b) => WEAR_SLOT_ORDER.indexOf(a.slot) - WEAR_SLOT_ORDER.indexOf(b.slot) || a.i - b.i);
+  // ---------- 上身層次（每筆穿搭紀錄各自記錄）----------
+  // 紀錄可存 layerMap：{ 單品id: 'outer' 外套 | 'mid' 中層 | 'solo' 上衣 | 'inner' 內搭 }，讓 T 恤當內搭、襯衫當外搭都記得下來；
+  // 舊紀錄沒有 layerMap 時，依單品的部位與層次設定推斷
+  const UPPER_LAYERS = ['outer', 'mid', 'solo', 'inner'];
+  const UPPER_LAYER_LABEL = { outer:'外套', mid:'中層', solo:'上衣', inner:'內搭' };
+  function isUpperItem(it){ return !!it && ['top', 'outer'].includes(slotOf(it)); }
+  function defaultUpperLayer(it){
+    if(slotOf(it) === 'outer') return 'outer';
+    const l = layersOf(it)[0];
+    return UPPER_LAYERS.includes(l) ? l : 'solo';
   }
-  function wearOutfitRowsHtml(ids){
+  function wearInferLayers(ids){
+    const map = {};
+    const ups = (ids || []).map(id => wardrobe.find(w => w.id === id)).filter(isUpperItem);
+    let soloTaken = false;
+    ups.forEach(it => {
+      let l = defaultUpperLayer(it);
+      if(l === 'solo'){
+        if(!soloTaken) soloTaken = true;
+        else { const ly = layersOf(it); l = ly.includes('inner') ? 'inner' : ly.includes('mid') ? 'mid' : 'solo'; }
+      }
+      map[it.id] = l;
+    });
+    return map;
+  }
+  // 這筆紀錄的完整層次對照（有存就用存的，沒存的單品用推斷補上）
+  function wearLayerMap(entry){
+    const inferred = wearInferLayers(entry.itemIds || []);
+    const saved = entry.layerMap || {};
+    Object.keys(inferred).forEach(id => { if(UPPER_LAYERS.includes(saved[id])) inferred[id] = saved[id]; });
+    return inferred;
+  }
+  const WEAR_ROW_ORDER = ['L_outer', 'L_mid', 'L_solo', 'L_inner', 'bottom', 'shoes', 'hat', 'socks', 'bag', 'jewelry', 'accessory', 'base', 'sport', 'none'];
+  function wearRowLabel(row){ return row.startsWith('L_') ? UPPER_LAYER_LABEL[row.slice(2)] : WEAR_SLOT_SHORT[row]; }
+  function wearItemsOrdered(ids, entry){
+    const lm = wearLayerMap(entry || { itemIds: ids });
+    return ids
+      .map((id, i) => { const it = wardrobe.find(w => w.id === id); const row = it ? (lm[id] ? 'L_' + lm[id] : slotOf(it)) : 'none'; return { id, it, slot: row, i }; })
+      .sort((a, b) => WEAR_ROW_ORDER.indexOf(a.slot) - WEAR_ROW_ORDER.indexOf(b.slot) || a.i - b.i);
+  }
+  function wearOutfitRowsHtml(ids, entry){
     let prev = null;
-    return wearItemsOrdered(ids).map(x => {
-      const label = x.slot !== prev ? (x.it ? WEAR_SLOT_SHORT[x.slot] : '—') : '';
+    return wearItemsOrdered(ids, entry).map(x => {
+      const label = x.slot !== prev ? (x.it ? wearRowLabel(x.slot) : '—') : '';
       prev = x.slot;
       const dot = x.it && x.it.colors && x.it.colors.length ? colorDotHtml(x.it.colors[0], 11) : '<span style="display:inline-block;width:11px;height:11px;flex-shrink:0;"></span>';
       return `<div class="wearRow flex items-center gap-2 py-1"><span class="wearSlotLabel text-[11px] font-mono shrink-0 opacity-50" style="width:2.6rem;">${label}</span>${dot}<span class="text-sm min-w-0" style="word-break:break-word;">${escapeHtml(wearItemName(x.id))}</span></div>`;
     }).join('');
   }
-
   // 穿起來的感覺：溫度感受・喜歡・舒適（舊紀錄只有喜歡程度）
   function wearFeelLine(e){
     const parts = [];
@@ -5115,46 +5149,208 @@
     if(e.comfort) parts.push(`舒適 ★${e.comfort}`);
     return (e.tempFeel || e.comfort) ? `<p class="text-[11px] opacity-60 mt-0.5">${parts.join('・')}</p>` : '';
   }
+  // ---------- 穿搭紀錄：日曆模式 ----------
+  // 上方月曆，有紀錄的日子直接畫一個小人形（用每件單品的主色，從帽子排到鞋子，沒穿的部位省略）；
+  // 點某一天，下方顯示當天的大圖、單品清單、天氣與感受，以及編輯／刪除
+  let wearCalMonth = null;   // 'YYYY-MM'
+  let wearCalSel = null;     // 'YYYY-MM-DD'
+  function colorHexOf(name){
+    const c = colorFamilies().find(x => x.name === name);
+    return c ? c.hex : null;
+  }
+  // 花式 → SVG 圖樣（條紋、格紋、華夫格、點點）；其他花式畫成素色
+  let wearPatSeq = 0;
+  function hexIsLight(hex){
+    const m = /^#?([0-9a-f]{6})$/i.exec(hex || '');
+    if(!m) return true;
+    const n = parseInt(m[1], 16), r = n >> 16, g = (n >> 8) & 255, b = n & 255;
+    return (0.299 * r + 0.587 * g + 0.114 * b) / 255 > 0.55;
+  }
+  function wearFill(it, defs){
+    if(!it) return null;
+    const base = (it.colors && it.colors.length && colorHexOf(it.colors[0])) || '#b9b2a4';
+    const pats = it.patterns || [];
+    const kind = ['直條紋', '橫條紋', '格紋', '千鳥格', '華夫格', '點點'].find(p => pats.includes(p));
+    if(!kind) return base;
+    // 線條顏色：有副色就用副色，否則依底色深淺取對比色
+    const sub = it.colors && it.colors[1] && colorHexOf(it.colors[1]);
+    const line = sub || (hexIsLight(base) ? 'rgba(15,27,45,0.55)' : 'rgba(255,255,255,0.65)');
+    const id = 'wpat' + (++wearPatSeq);
+    let inner;
+    if(kind === '直條紋') inner = `<rect width="3" height="3" fill="${base}"/><rect width="1.1" height="3" fill="${line}"/>`;
+    else if(kind === '橫條紋') inner = `<rect width="3" height="3" fill="${base}"/><rect width="3" height="1.1" fill="${line}"/>`;
+    else if(kind === '華夫格') inner = `<rect width="2.5" height="2.5" fill="${base}"/><rect width="0.5" height="2.5" fill="${line}"/><rect width="2.5" height="0.5" fill="${line}"/>`;
+    else if(kind === '點點') inner = `<rect width="3" height="3" fill="${base}"/><circle cx="1.5" cy="1.5" r="0.65" fill="${line}"/>`;
+    else inner = `<rect width="4" height="4" fill="${base}"/><rect width="0.9" height="4" fill="${line}"/><rect width="4" height="0.9" fill="${line}"/>`;   // 格紋、千鳥格
+    const size = kind === '華夫格' ? 2.5 : (kind === '格紋' || kind === '千鳥格') ? 4 : 3;
+    defs.push(`<pattern id="${id}" patternUnits="userSpaceOnUse" width="${size}" height="${size}">${inner}</pattern>`);
+    return `url(#${id})`;
+  }
+  // 依部位挑出畫圖要用的單品；上身依這筆紀錄的層次，由外到內排
+  function wearFigureParts(entry, defs){
+    const ids = entry.itemIds || [];
+    const items = ids.map(id => wardrobe.find(w => w.id === id)).filter(Boolean);
+    const lm = wearLayerMap(entry);
+    const first = slot => items.find(it => !lm[it.id] && slotOf(it) === slot);
+    const upper = [];
+    UPPER_LAYERS.forEach(l => { const it = items.find(x => lm[x.id] === l); if(it) upper.push({ layer: l, it }); });
+    if(!upper.length){ const b = first('base'); if(b) upper.push({ layer: 'solo', it: b }); }
+    const bottom = first('bottom');
+    const fill = it => wearFill(it, defs);
+    return {
+      hat: fill(first('hat')),
+      upper: upper.map(u => ({ layer: u.layer, fill: fill(u.it), short: categoriesOf(u.it).includes('短袖Tee') })),
+      bottom: fill(bottom),
+      bottomShort: !!(bottom && categoriesOf(bottom).includes('短褲')),
+      socks: fill(first('socks')),
+      shoes: fill(first('shoes')),
+      bag: fill(first('bag')),
+    };
+  }
+  // 小人形 SVG（扁平可愛風：圓頭不畫頭髮、豆豆眼、腮紅、圓角色塊、無描邊）；viewBox 40×72
+  // entry 可以是紀錄或單品 id 陣列；w 小於 40 時視為日曆格子用的簡化版（省略五官）
+  const WEAR_FIG_SKIN = '#f6e1cf';
+    function wearFigureSvg(entry, w, h){
+    if(Array.isArray(entry)) entry = { itemIds: entry };
+    const mini = w < 40;
+    const defs = [];
+    const p = wearFigureParts(entry, defs);
+    const edge = 'stroke="rgba(15,27,45,0.13)" stroke-width="0.5"';   // 很淡的邊，讓白色衣服在淺底上也看得到
+    const r = (x, y, ww, hh, rx, fill, extra) => `<rect x="${x}" y="${y}" width="${ww}" height="${hh}" rx="${rx}" fill="${fill}" ${extra || ''}/>`;
+    let s = '';
+    // 圓頭（不畫頭髮）；很淡的邊讓頭在米色底上看得清楚
+    s += `<circle cx="20" cy="13.2" r="7.1" fill="${WEAR_FIG_SKIN}" stroke="rgba(15,27,45,0.12)" stroke-width="0.5"/>`;
+    if(p.hat){
+      s += `<path d="M12.4 11.6 Q12.4 3.9 20 3.9 Q27.6 3.9 27.6 11.6 Z" fill="${p.hat}" ${edge}/>`;
+      s += r(11.6, 10.4, 18, 2.5, 1.25, p.hat, edge);
+    }
+    if(!mini){
+      s += `<circle cx="17.6" cy="14.6" r="0.6" fill="#2a2420"/><circle cx="22.4" cy="14.6" r="0.6" fill="#2a2420"/>`;
+      s += `<ellipse cx="16" cy="16.6" rx="1.4" ry="0.8" fill="rgba(239,140,140,0.45)"/><ellipse cx="24" cy="16.6" rx="1.4" ry="0.8" fill="rgba(239,140,140,0.45)"/>`;
+      s += `<path d="M19.3 16.9 Q20 17.5 20.7 16.9" stroke="#2a2420" stroke-width="0.45" fill="none" stroke-linecap="round"/>`;
+    }
+    s += r(18.7, 19.4, 2.6, 2.6, 0.8, WEAR_FIG_SKIN);   // 脖子
+    // 腿／褲子（先畫，讓上衣蓋住腰）
+    const legL = 14.2, legR = 20.5, legW = 5.3;
+    if(p.bottom){
+      const end = p.bottomShort ? 49 : 60.5;
+      s += r(legL, 39.5, legW, end - 39.5, 1.6, p.bottom, edge) + r(legR, 39.5, legW, end - 39.5, 1.6, p.bottom, edge);
+      s += r(legL + 0.3, 39.5, 11.3 - 0.6, 4, 1, p.bottom);   // 腰部連起來
+      if(p.bottomShort) s += r(legL + 0.6, 49, legW - 1.2, 11.5, 1.4, WEAR_FIG_SKIN) + r(legR + 0.6, 49, legW - 1.2, 11.5, 1.4, WEAR_FIG_SKIN);
+    }else{
+      s += r(legL + 0.6, 40, legW - 1.2, 20.5, 1.4, WEAR_FIG_SKIN) + r(legR + 0.6, 40, legW - 1.2, 20.5, 1.4, WEAR_FIG_SKIN);
+    }
+    if(p.socks) s += r(legL + 0.5, 56.8, legW - 1, 4.4, 1, p.socks, edge) + r(legR + 0.5, 56.8, legW - 1, 4.4, 1, p.socks, edge);
+    if(p.shoes) s += r(13.4, 60.2, 6.4, 3.4, 1.7, p.shoes, edge) + r(20.2, 60.2, 6.4, 3.4, 1.7, p.shoes, edge);
+    // 上身：最外層畫整件；外套或中層會敞開，露出裡面一層（再裡面一層畫成更窄的一條）
+    const u = p.upper;
+    const arm = (x, short, fill) => short
+      ? r(x, 22.2, 3.6, 6.4, 1.8, fill, edge) + r(x + 0.4, 27.4, 2.8, 10.2, 1.4, WEAR_FIG_SKIN)
+      : r(x, 22.2, 3.6, 15.2, 1.8, fill, edge) + `<circle cx="${x + 1.8}" cy="38.2" r="1.35" fill="${WEAR_FIG_SKIN}"/>`;
+    if(u.length){
+      const f0 = u[0].fill, sh = u[0].short;
+      s += arm(9.6, sh, f0) + arm(26.8, sh, f0);
+      s += r(13, 21.2, 14, 21, 3.4, f0, edge);
+      if(['outer', 'mid'].includes(u[0].layer) && u[1]){
+        s += r(17.4, 21.6, 5.2, 20.6, 1.6, u[1].fill);
+        if(['outer', 'mid'].includes(u[1].layer) && u[2]) s += r(19, 21.8, 2, 20.4, 0.8, u[2].fill);
+      }
+    }else{
+      s += r(10, 22.2, 2.8, 15, 1.4, WEAR_FIG_SKIN) + r(27.2, 22.2, 2.8, 15, 1.4, WEAR_FIG_SKIN);
+    }
+    // 包包：斜背帶＋圓角包身（掛在左側）
+    if(p.bag){
+      s += `<path d="M26.4 22 L13.6 37.6" stroke="${p.bag.startsWith('url') ? 'rgba(60,45,35,0.8)' : p.bag}" stroke-width="1.1" stroke-linecap="round" fill="none"/>`;
+      s += r(7.6, 35.2, 8.4, 7.6, 2.2, p.bag);
+      s += r(7.6, 35.2, 8.4, 3.2, 1.6, 'rgba(0,0,0,0.12)');
+    }
+    return `<svg viewBox="0 0 40 72" width="${w}" height="${h}" aria-hidden="true" style="display:block;">${defs.length ? `<defs>${defs.join('')}</defs>` : ''}${s}</svg>`;
+  }
+  function wearCalShift(delta){
+    const [y, m] = wearCalMonth.split('-').map(Number);
+    const d = new Date(y, m - 1 + delta, 1);
+    wearCalMonth = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+    renderWearLogView();
+  }
   function renderWearLogView(){
     const list = document.getElementById('wearLogList');
     const empty = document.getElementById('wearLogEmpty');
-    list.innerHTML = '';
-    const sorted = [...wearLog].sort((a, b) => b.date.localeCompare(a.date) || (b.createdAt || '').localeCompare(a.createdAt || ''));
-    empty.classList.toggle('hidden', sorted.length > 0);
-    const monthCounts = {};
-    sorted.forEach(e => { const m = e.date.slice(0, 7); monthCounts[m] = (monthCounts[m] || 0) + 1; });
-    let lastMonth = null;
-    sorted.forEach(e => {
-      const month = e.date.slice(0, 7);
-      if(month !== lastMonth){
-        const h = document.createElement('p');
-        h.className = 'wearMonth font-display text-[11px] tracking-widest px-1 pt-3 pb-0.5';
-        h.style.color = 'rgba(244,239,227,0.45)';
-        h.textContent = `${month.slice(0, 4)} 年 ${parseInt(month.slice(5, 7))} 月 ・ ${monthCounts[month]} 套`;
-        list.appendChild(h);
-        lastMonth = month;
-      }
+    empty.classList.toggle('hidden', wearLog.length > 0);
+    const today = todayStr();
+    const byDate = {};
+    wearLog.forEach(e => { (byDate[e.date] = byDate[e.date] || []).push(e); });
+    Object.values(byDate).forEach(arr => arr.sort((a, b) => (a.createdAt || '').localeCompare(b.createdAt || '')));
+    if(!wearCalSel){
+      const latest = Object.keys(byDate).sort().pop();
+      wearCalSel = byDate[today] || !latest ? today : latest;
+    }
+    if(!wearCalMonth) wearCalMonth = wearCalSel.slice(0, 7);
+    const [y, m] = wearCalMonth.split('-').map(Number);
+    const firstDow = new Date(y, m - 1, 1).getDay();
+    const daysIn = new Date(y, m, 0).getDate();
+    const monthCount = Object.keys(byDate).filter(d => d.startsWith(wearCalMonth)).length;
+    let cells = '';
+    for(let i = 0; i < firstDow; i++) cells += '<div></div>';
+    for(let d = 1; d <= daysIn; d++){
+      const ds = `${wearCalMonth}-${String(d).padStart(2, '0')}`;
+      const es = byDate[ds];
+      const sel = ds === wearCalSel, isToday = ds === today, future = ds > today;
+      cells += `<button type="button" class="wearCalDay btn-press flex flex-col items-center rounded-lg" data-d="${ds}" style="min-height:3.9rem;padding:2px 0 3px;${sel ? 'background:rgba(201,162,39,0.28);' : ''}${isToday ? 'box-shadow:inset 0 0 0 1.5px var(--rust);' : ''}${future ? 'opacity:0.35;' : ''}">
+        <span class="text-[10px] font-mono leading-none" style="${isToday ? 'color:var(--rust);font-weight:700;' : 'opacity:0.6;'}">${d}</span>
+        ${es ? `<span class="mt-0.5 relative">${wearFigureSvg(es[0], 22, 40)}${es.length > 1 ? `<span class="absolute text-[9px] font-mono" style="right:-8px;top:-2px;color:var(--rust);">×${es.length}</span>` : ''}</span>` : ''}
+      </button>`;
+    }
+    const selEntries = byDate[wearCalSel] || [];
+    const detail = selEntries.length ? selEntries.map(e => {
       const wx = [];
       if(e.temp !== null && e.temp !== undefined && e.temp !== '') wx.push(`${e.temp}°C`);
       if(e.conditions && e.conditions.length) wx.push(e.conditions.join('、'));
-      const card = document.createElement('div');
-      card.className = 'tag-card stitch-edge p-4 rise-in';
-      card.innerHTML = `
+      return `<div class="tag-card stitch-edge p-4 rise-in">
         <div class="tag-hole"></div>
         <p class="text-base font-semibold pr-8">${fmtWearDate(e.date)}</p>
-        <div class="flex items-center justify-between mt-0.5">
+        <div class="flex items-center justify-between mt-0.5 gap-2">
           <span class="text-[11px] font-mono opacity-60">${escapeHtml(wx.join(' ・ ') || '沒有記錄天氣')}</span>
-          ${e.rating ? `<span class="wearStars text-sm" style="color:#b8901f; letter-spacing:.06em;">${starsText(e.rating)}</span>` : ''}
+          ${e.rating ? `<span class="wearStars text-sm shrink-0" style="color:#b8901f; letter-spacing:.06em;">${starsText(e.rating)}</span>` : ''}
         </div>
         ${wearFeelLine(e)}
-        <div class="mt-2 pt-2" style="border-top:1px dashed rgba(15,27,45,0.15);">${wearOutfitRowsHtml(e.itemIds || [])}</div>
+        <div class="flex gap-3 mt-2 pt-2" style="border-top:1px dashed rgba(15,27,45,0.15);">
+          <div class="shrink-0 rounded-lg flex items-center justify-center" style="background:rgba(15,27,45,0.04);width:5.5rem;padding:6px 0;">${wearFigureSvg(e, 80, 144)}</div>
+          <div class="min-w-0 flex-1">${wearOutfitRowsHtml(e.itemIds || [], e)}</div>
+        </div>
         ${e.note ? `<p class="text-xs opacity-70 mt-2">${escapeHtml(e.note)}</p>` : ''}
         <div class="flex justify-end gap-2 mt-2">
-          <button data-id="${e.id}" class="editWearBtn btn-press px-3 py-1.5 rounded-lg text-[11px] font-display tracking-wide" style="background:rgba(201,162,39,0.2); color:#8a6d10;">✏️ 編輯</button>
-          <button data-id="${e.id}" class="delWearBtn btn-press px-3 py-1.5 rounded-lg text-[11px] font-display tracking-wide" style="background:rgba(180,83,42,0.18); color:var(--rust);">刪除</button>
-        </div>`;
-      list.appendChild(card);
-    });
+          <button data-id="${e.id}" class="editWearBtn btn-press px-3 py-2 rounded-lg text-[11px] font-display tracking-wide" style="background:rgba(201,162,39,0.2); color:#8a6d10;">✏️ 編輯</button>
+          <button data-id="${e.id}" class="delWearBtn btn-press px-3 py-2 rounded-lg text-[11px] font-display tracking-wide" style="background:rgba(180,83,42,0.18); color:var(--rust);">刪除</button>
+        </div>
+      </div>`;
+    }).join('') : `<div class="text-center py-6" style="color:rgba(244,239,227,0.55);">
+        <p class="text-sm">${fmtWearDate(wearCalSel)} 沒有紀錄</p>
+        ${wearCalSel <= today ? '<button id="wearCalAddDay" type="button" class="btn-press mt-3 px-4 py-2 rounded-lg text-xs font-display tracking-wide" style="background:rgba(244,239,227,0.12); color:var(--paper);">＋ 記錄這一天</button>' : ''}
+      </div>`;
+    list.innerHTML = `
+      <div class="tag-card stitch-edge p-3">
+        <div class="flex items-center justify-between mb-2">
+          <button id="wearCalPrev" type="button" class="btn-press px-3 py-2 rounded-lg text-sm" style="background:rgba(15,27,45,0.06);">◀</button>
+          <div class="text-center">
+            <p class="font-display text-sm font-semibold">${y} 年 ${m} 月</p>
+            <p class="text-[10px] opacity-50">${monthCount} 天有紀錄</p>
+          </div>
+          <div class="flex gap-1">
+            ${wearCalMonth !== today.slice(0, 7) ? '<button id="wearCalToday" type="button" class="btn-press px-2 py-2 rounded-lg text-[11px]" style="background:rgba(15,27,45,0.06);">今天</button>' : ''}
+            <button id="wearCalNext" type="button" class="btn-press px-3 py-2 rounded-lg text-sm" style="background:rgba(15,27,45,0.06);">▶</button>
+          </div>
+        </div>
+        <div class="grid text-center text-[10px] opacity-50 mb-1" style="grid-template-columns:repeat(7,minmax(0,1fr));">${['日','一','二','三','四','五','六'].map(x => `<span>${x}</span>`).join('')}</div>
+        <div class="grid gap-0.5" style="grid-template-columns:repeat(7,minmax(0,1fr));">${cells}</div>
+      </div>
+      <div class="space-y-2 mt-3">${detail}</div>`;
+    list.querySelectorAll('.wearCalDay').forEach(b => b.addEventListener('click', ()=>{ wearCalSel = b.dataset.d; renderWearLogView(); }));
+    document.getElementById('wearCalPrev').addEventListener('click', ()=> wearCalShift(-1));
+    document.getElementById('wearCalNext').addEventListener('click', ()=> wearCalShift(1));
+    const tBtn = document.getElementById('wearCalToday');
+    if(tBtn) tBtn.addEventListener('click', ()=>{ wearCalMonth = today.slice(0, 7); wearCalSel = today; renderWearLogView(); });
+    const addDay = document.getElementById('wearCalAddDay');
+    if(addDay) addDay.addEventListener('click', ()=> openWearLogForm(null, { date: wearCalSel }));
     list.querySelectorAll('.editWearBtn').forEach(b => b.addEventListener('click', ()=> openWearLogForm(b.dataset.id)));
     list.querySelectorAll('.delWearBtn').forEach(b => b.addEventListener('click', ()=>{
       if(!confirm('確定要刪除這筆穿搭紀錄嗎？')) return;
@@ -5166,7 +5362,7 @@
     renderWearLogSummary();
   }
 
-  // 記錄／編輯一套穿搭：依部位一列一列挑單品（可搜尋）＋溫度、天氣、溫度感受、喜歡程度、舒適度、備註
+  // 記錄／編輯一套穿搭：依部位一列一列挑單品（上身分外套／中層／上衣／內搭四層，任何上身單品都能放；可搜尋）＋溫度、天氣、溫度感受、喜歡程度、舒適度、備註
   // 溫度感受：tempFeel（'cold' 偏冷／'ok' 剛好／'hot' 偏熱，選填）；喜歡程度沿用舊欄位 rating；舒適度 comfort（1–5，選填）
   const TEMP_FEEL_OPTIONS = [{ value:'cold', label:'🥶 偏冷' }, { value:'ok', label:'🙂 剛好' }, { value:'hot', label:'🥵 偏熱' }];
   const TEMP_FEEL_LABEL = { cold:'偏冷', ok:'剛好', hot:'偏熱' };
@@ -5184,6 +5380,8 @@
     const rating = { value: existing ? (existing.rating || 0) : 0 };
     const comfort = { value: existing ? (existing.comfort || 0) : 0 };
     const feel = existing && existing.tempFeel ? [existing.tempFeel] : [];
+    // 上身層次：這筆紀錄裡每件上身單品放在哪一層（外套／中層／上衣／內搭），不受單品本身分類限制
+    const lm = existing ? wearLayerMap(existing) : { ...wearInferLayers([...ids]), ...((prefill && prefill.layerMap) || {}) };
     const inputStyle = 'background:#fff;color:var(--ink);border:1px solid rgba(15,27,45,0.15);';
     const today = todayStr();
 
@@ -5193,7 +5391,7 @@
       <div class="space-y-3 text-sm">
         <div>
           <label class="block text-xs opacity-60 mb-1">日期</label>
-          <input id="wlDate" type="date" max="${today}" value="${existing ? existing.date : today}" class="w-full px-3 py-2 rounded-lg text-sm" style="${inputStyle}">
+          <input id="wlDate" type="date" max="${today}" value="${existing ? existing.date : ((prefill && prefill.date) || today)}" class="w-full px-3 py-2 rounded-lg text-sm" style="${inputStyle}">
         </div>
         <div>
           <label class="block text-xs opacity-60 mb-1">穿了哪些單品（已選 <span id="wlCount">0</span> 件，點部位展開挑選）</label>
@@ -5254,16 +5452,23 @@
       if(best === null) return '';
       return best === 1 ? '昨天才穿過' : best === 2 ? '前天才穿過' : `${best} 天前穿過`;
     }
-    function toggleItem(it){
+    function toggleItem(it, row){
+      // 上身四列：同一件只能在一層；在別層的話直接移過來
+      if(row && row.startsWith('L_')){
+        const layer = row.slice(2);
+        if(ids.has(it.id) && lm[it.id] === layer){ ids.delete(it.id); delete lm[it.id]; return; }
+        ids.add(it.id); lm[it.id] = layer;
+      }else{
       const slot = slotOf(it);
       if(ids.has(it.id)){ ids.delete(it.id); return; }
       if(WEAR_SINGLE_SLOTS.includes(slot)){
         [...ids].forEach(id => { const o = wardrobe.find(w => w.id === id); if(o && slotOf(o) === slot) ids.delete(id); });
       }
       ids.add(it.id);
+      }
       // 套裝：選了其中一件，提示另一件
       const p = suitPartnerOf(it);
-      if(p && !ids.has(p.id) && candidates.some(c => c.id === p.id)) showToast(`這件和「${p.name}」是套裝，要的話在「${WEAR_SLOT_SHORT[slotOf(p)]}」加入`);
+      if(p && !ids.has(p.id) && candidates.some(c => c.id === p.id)) showToast(`這件和「${p.name}」是套裝，要的話在「${isUpperItem(p) ? UPPER_LAYER_LABEL[defaultUpperLayer(p)] : WEAR_SLOT_SHORT[slotOf(p)]}」加入`);
     }
     function paint(){
       document.getElementById('wlCount').textContent = ids.size;
@@ -5271,14 +5476,24 @@
       const match = it => !q || it.name.toLowerCase().includes(q) || (it.brand || '').toLowerCase().includes(q) || (it.categories || []).join('').toLowerCase().includes(q);
       // 已選但不在候選裡的（例如已刪除的單品）也要能看到、移除
       const extraIds = [...ids].filter(id => !candidates.some(c => c.id === id));
-      const html = WEAR_SLOT_ORDER.map(slot => {
-        const all = candidates.filter(it => slotOf(it) === slot)
-          .sort((a, b) => (b.acquiredDate || b.addedDate || '').localeCompare(a.acquiredDate || a.addedDate || ''));
+      const byDate = (a, b) => (b.acquiredDate || b.addedDate || '').localeCompare(a.acquiredDate || a.addedDate || '');
+      const html = WEAR_ROW_ORDER.map(slot => {
+        const layer = slot.startsWith('L_') ? slot.slice(2) : null;
+        let all;
+        if(layer){
+          // 任何上身單品都能放進四層的任一層；預設屬於這層的排前面
+          all = candidates.filter(isUpperItem).sort((a, b) => (defaultUpperLayer(b) === layer) - (defaultUpperLayer(a) === layer) || byDate(a, b));
+        }else{
+          all = candidates.filter(it => !isUpperItem(it) && slotOf(it) === slot).sort(byDate);
+        }
         const extras = slot === 'none' ? extraIds : [];
         if(!all.length && !extras.length) return '';
-        const shown = all.filter(match);
+        // 搜尋時，上身單品只出現在一列：已選的在它的那層，沒選的在預設那層
+        let shown = all.filter(match);
+        if(layer && q) shown = shown.filter(it => (ids.has(it.id) ? lm[it.id] : defaultUpperLayer(it)) === layer);
         if(q && !shown.length) return '';
-        const picked = all.filter(it => ids.has(it.id));
+        const inRow = it => layer ? (ids.has(it.id) && lm[it.id] === layer) : ids.has(it.id);
+        const picked = all.filter(inRow);
         const open = q ? true : openSlots.has(slot);
         const chips = picked.map(it => {
           const cn = coolNote(it);
@@ -5287,14 +5502,14 @@
         const list = open ? `<div class="mt-1.5" style="max-height:13rem; overflow-y:auto; overscroll-behavior:contain;">${shown.map(it => {
           const cn = coolNote(it);
           return `<label class="flex items-center gap-2 py-2" style="border-bottom:1px solid rgba(15,27,45,0.08);">
-            <input type="${WEAR_SINGLE_SLOTS.includes(slot) ? 'radio' : 'checkbox'}" name="wl_${slot}" class="wlChk w-4 h-4 shrink-0" data-id="${it.id}" ${ids.has(it.id) ? 'checked' : ''}>
+            <input type="${WEAR_SINGLE_SLOTS.includes(slot) ? 'radio' : 'checkbox'}" name="wl_${slot}" class="wlChk w-4 h-4 shrink-0" data-id="${it.id}" data-row="${slot}" ${inRow(it) ? 'checked' : ''}>
             ${it.colors && it.colors.length ? colorDotHtml(it.colors[0], 11) : '<span style="width:11px;display:inline-block;"></span>'}
-            <span class="min-w-0 flex-1"><span class="block text-sm truncate">${escapeHtml(it.name)}${statusBadge(it)}</span><span class="block text-[11px] font-mono opacity-50">${escapeHtml((it.categories || []).join('、'))}${wm[it.id] ? ` ・ 穿過 ${wm[it.id].count} 次` : ''}${cn ? ` ・ <span style="color:var(--rust);opacity:1;">${cn}</span>` : ''}</span></span>
+            <span class="min-w-0 flex-1"><span class="block text-sm truncate">${escapeHtml(it.name)}${statusBadge(it)}</span><span class="block text-[11px] font-mono opacity-50">${escapeHtml((it.categories || []).join('、'))}${wm[it.id] ? ` ・ 穿過 ${wm[it.id].count} 次` : ''}${layer && ids.has(it.id) && lm[it.id] !== layer ? ` ・ 目前在${UPPER_LAYER_LABEL[lm[it.id]]}` : ''}${cn ? ` ・ <span style="color:var(--rust);opacity:1;">${cn}</span>` : ''}</span></span>
           </label>`;
         }).join('')}</div>` : '';
         return `<div class="rounded-lg px-3 py-2" style="background:rgba(15,27,45,0.04);">
           <button type="button" class="wlSlotHead w-full flex items-center justify-between text-left" data-slot="${slot}" style="min-height:2.25rem;">
-            <span class="text-xs font-semibold">${WEAR_SLOT_SHORT[slot]}${picked.length ? `<span class="font-normal opacity-60">（${picked.length}）</span>` : ''}${WEAR_SINGLE_SLOTS.includes(slot) ? '<span class="font-normal opacity-40 text-[10px]"> 單選</span>' : ''}</span>
+            <span class="text-xs font-semibold">${wearRowLabel(slot)}${picked.length ? `<span class="font-normal opacity-60">（${picked.length}）</span>` : ''}${WEAR_SINGLE_SLOTS.includes(slot) ? '<span class="font-normal opacity-40 text-[10px]"> 單選</span>' : ''}</span>
             <span class="text-xs opacity-50">${open ? '收合 ▴' : '挑選 ▾'}</span>
           </button>
           ${chips ? `<div class="flex flex-wrap gap-1.5 mt-1">${chips}</div>` : ''}
@@ -5308,10 +5523,10 @@
         if(openSlots.has(s)) openSlots.delete(s); else openSlots.add(s);
         paint();
       }));
-      box.querySelectorAll('.wlRm').forEach(b => b.addEventListener('click', ()=>{ ids.delete(b.dataset.id); paint(); }));
+      box.querySelectorAll('.wlRm').forEach(b => b.addEventListener('click', ()=>{ ids.delete(b.dataset.id); delete lm[b.dataset.id]; paint(); }));
       box.querySelectorAll('.wlChk').forEach(chk => chk.addEventListener('click', ()=>{
         const it = wardrobe.find(w => w.id === chk.dataset.id);
-        if(it) toggleItem(it);
+        if(it) toggleItem(it, chk.dataset.row);
         paint();
       }));
     }
@@ -5338,6 +5553,10 @@
       const applyOptional = obj => {
         if(feel[0]) obj.tempFeel = feel[0]; else delete obj.tempFeel;
         if(comfort.value) obj.comfort = comfort.value; else delete obj.comfort;
+        // 上身層次：只存這筆有選的上身單品
+        const map = {};
+        [...ids].forEach(id => { const it = wardrobe.find(w => w.id === id); if(isUpperItem(it) && UPPER_LAYERS.includes(lm[id])) map[id] = lm[id]; });
+        if(Object.keys(map).length) obj.layerMap = map; else delete obj.layerMap;
         return obj;
       };
       if(existing){
@@ -5347,6 +5566,7 @@
         wearLog.push(applyOptional({ id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), ...data, createdAt: new Date().toISOString() }));
       }
       saveWearLog(wearLog);
+      wearCalSel = date; wearCalMonth = date.slice(0, 7);   // 日曆跳到剛記錄的那一天
       renderWearLogView();
       renderWardrobe();
       closeDetail();
@@ -5900,7 +6120,7 @@
     wrap.querySelectorAll('.otLockBtn').forEach(b => b.addEventListener('click', ()=> toggleOutfitLock(b.dataset.id)));
     wrap.querySelectorAll('.otWearBtn').forEach(b => b.addEventListener('click', ()=>{
       const o = outfitResult.outfits[parseInt(b.dataset.i)];
-      openWearLogForm(null, { itemIds: o.list.map(x => x.it.id), temp: outfitState.temp, conditions: outfitWearConditions(outfitState) });
+      openWearLogForm(null, { itemIds: o.list.map(x => x.it.id), layerMap: Object.fromEntries(o.list.filter(x => ['outer', 'mid', 'base'].includes(x.role)).map(x => [x.it.id, x.role === 'base' ? 'solo' : x.role])), temp: outfitState.temp, conditions: outfitWearConditions(outfitState) });
     }));
     if(pages > 1){
       more.classList.remove('hidden');
