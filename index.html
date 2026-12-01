@@ -531,6 +531,7 @@
         <button id="wardrobeAddBtn" type="button" class="btn-press py-3 rounded-lg font-display tracking-wide text-sm" style="background:var(--thread); color:var(--ink);">＋ 加入單品</button>
         <button id="wardrobeImportBtn" type="button" class="btn-press py-3 rounded-lg font-display tracking-wide text-sm" style="background:rgba(244,239,227,0.08); color:var(--paper); border:1px solid rgba(244,239,227,0.18);">📥 從消費紀錄匯入</button>
       </div>
+      <button id="wardrobeOptMgrBtn" type="button" class="btn-press w-full mt-2 py-2.5 rounded-lg text-xs" style="background:rgba(244,239,227,0.06); color:var(--paper); border:1px solid rgba(244,239,227,0.15);">⚙ 管理選項（刪除／改名／隱藏自訂屬性）</button>
 
       <button id="wardrobeQuickTagBtn" type="button" class="hidden btn-press w-full mb-2 py-2.5 rounded-lg text-xs font-display tracking-wide" style="background:var(--thread); color:var(--ink);"></button>
 
@@ -1952,6 +1953,7 @@
       if(Array.isArray(parsed.wardrobe)){
         wardrobe = parsed.wardrobe;
         migrateLegacyLayer(wardrobe);
+        migrateRankFlags(wardrobe);
         saveWardrobe(wardrobe);
       }
       // 舊版備份沒有穿搭紀錄時，保留這裡目前的紀錄
@@ -1976,12 +1978,16 @@
         customOptions.styles = merge(customOptions.styles, co.styles);
         customOptions.materials = merge(customOptions.materials, co.materials);
         customOptions.patterns = merge(customOptions.patterns, co.patterns);
+        customOptions.features = merge(customOptions.features, co.features);
         ['shoes', 'bag', 'jewelry'].forEach(k => {
           customOptions.types[k] = merge(customOptions.types[k], co.types && co.types[k]);
         });
         (Array.isArray(co.colors) ? co.colors : []).forEach(c => {
           if(c && c.name && c.hex && !customOptions.colors.some(x => x.name === c.name)) customOptions.colors.push(c);
         });
+        const hh = normHidden(co.hidden);
+        ['styles','materials','patterns','colors','features'].forEach(k => { customOptions.hidden[k] = merge(customOptions.hidden[k], hh[k]); });
+        ['shoes','bag','jewelry'].forEach(k => { customOptions.hidden.types[k] = merge(customOptions.hidden.types[k], hh.types[k]); });
         saveCustomOptions();
         refreshWardrobeColorFilter();
       }
@@ -2805,6 +2811,11 @@
 
   // 自訂選項：材質、風格都可以自己新增（存在這台裝置，之後每個表單都會出現）
   const CUSTOM_OPTIONS_KEY = 'wardrobeLedgerCustomOptions';
+  function normHidden(h){
+    const arr = x => Array.isArray(x) ? x.filter(v => typeof v === 'string') : [];
+    return { features: arr(h && h.features), styles: arr(h && h.styles), materials: arr(h && h.materials), patterns: arr(h && h.patterns), colors: arr(h && h.colors),
+      types: { shoes: arr(h && h.types && h.types.shoes), bag: arr(h && h.types && h.types.bag), jewelry: arr(h && h.types && h.types.jewelry) } };
+  }
   function loadCustomOptions(){
     try{
       const o = JSON.parse(localStorage.getItem(CUSTOM_OPTIONS_KEY));
@@ -2812,19 +2823,21 @@
         styles: Array.isArray(o && o.styles) ? o.styles : [],
         materials: Array.isArray(o && o.materials) ? o.materials : [],
         patterns: Array.isArray(o && o.patterns) ? o.patterns : [],
+        features: Array.isArray(o && o.features) ? o.features : [],
         colors: Array.isArray(o && o.colors) ? o.colors.filter(c => c && c.name && c.hex) : [],
         types: {
           shoes: Array.isArray(o && o.types && o.types.shoes) ? o.types.shoes : [],
           bag: Array.isArray(o && o.types && o.types.bag) ? o.types.bag : [],
           jewelry: Array.isArray(o && o.types && o.types.jewelry) ? o.types.jewelry : [],
         },
+        hidden: normHidden(o && o.hidden),
       };
-    }catch(e){ return { styles: [], materials: [], patterns: [], colors: [], types: { shoes: [], bag: [], jewelry: [] } }; }
+    }catch(e){ return { styles: [], materials: [], patterns: [], features: [], colors: [], types: { shoes: [], bag: [], jewelry: [] }, hidden: normHidden(null) }; }
   }
   let customOptions = loadCustomOptions();
   function saveCustomOptions(){ localStorage.setItem(CUSTOM_OPTIONS_KEY, JSON.stringify(customOptions)); }
   function styleOptions(){
-    return [...STYLE_OPTIONS, ...customOptions.styles.filter(x => !STYLE_OPTIONS.includes(x))];
+    return [...STYLE_OPTIONS, ...customOptions.styles.filter(x => !STYLE_OPTIONS.includes(x))].filter(x => !customOptions.hidden.styles.includes(x));
   }
   function materialMaster(){
     return [...BASE_MATERIALS, ...customOptions.materials.filter(x => !BASE_MATERIALS.includes(x)), '其他'];
@@ -2840,7 +2853,7 @@
     });
     customOptions.materials.forEach(m => { if(!list.includes(m)) list.push(m); });
     list.push('其他');
-    return list;
+    return list.filter(m => !customOptions.hidden.materials.includes(m));
   }
   const MATERIAL_ADD = { label:'＋ 自訂', prompt:'輸入自訂材質名稱', onAdd: name => {
     if(!BASE_MATERIALS.includes(name) && !customOptions.materials.includes(name)){ customOptions.materials.push(name); saveCustomOptions(); }
@@ -2850,7 +2863,7 @@
     return [...COLOR_FAMILIES, ...customOptions.colors.filter(c => !COLOR_FAMILIES.some(b => b.name === c.name))];
   }
   function colorOptions(){
-    return colorFamilies().map(c => ({ value: c.name, label: c.name, hex: c.hex }));
+    return colorFamilies().filter(c => !customOptions.hidden.colors.includes(c.name)).map(c => ({ value: c.name, label: c.name, hex: c.hex }));
   }
   const COLOR_ADD = { label:'＋ 自訂顏色', type:'color', onAdd: (name, hex) => {
     if(!colorFamilies().some(c => c.name === name)){
@@ -2862,10 +2875,16 @@
   // 花式（圖樣）：素色、條紋、格紋、華夫格等
   const PATTERN_OPTIONS = ['素色','直條紋','橫條紋','格紋','千鳥格','華夫格','點點','印花','迷彩','刺繡/Logo','撞色拼接'];
   function patternOptions(){
-    return [...PATTERN_OPTIONS, ...customOptions.patterns.filter(x => !PATTERN_OPTIONS.includes(x))];
+    return [...PATTERN_OPTIONS, ...customOptions.patterns.filter(x => !PATTERN_OPTIONS.includes(x))].filter(x => !customOptions.hidden.patterns.includes(x));
   }
   const PATTERN_ADD = { label:'＋ 自訂', prompt:'輸入自訂花式名稱（例如：魚骨紋）', onAdd: name => {
     if(!PATTERN_OPTIONS.includes(name) && !customOptions.patterns.includes(name)){ customOptions.patterns.push(name); saveCustomOptions(); }
+  } };
+  function featureOptions(){
+    return [...FEATURE_OPTIONS, ...customOptions.features.filter(x => !FEATURE_OPTIONS.includes(x))].filter(x => !customOptions.hidden.features.includes(x));
+  }
+  const FEATURE_ADD = { label:'＋ 自訂', prompt:'輸入自訂設計特徵名稱', onAdd: name => {
+    if(!FEATURE_OPTIONS.includes(name) && !customOptions.features.includes(name)){ customOptions.features.push(name); saveCustomOptions(); }
   } };
   const STYLE_ADD = { label:'＋ 自訂', prompt:'輸入自訂風格名稱', onAdd: name => {
     if(!STYLE_OPTIONS.includes(name) && !customOptions.styles.includes(name)){ customOptions.styles.push(name); saveCustomOptions(); }
@@ -2881,27 +2900,39 @@
   // 通用多選標籤：optionsOrFn 可以是陣列或回傳陣列的函式（每次渲染重新取），
   // 選項可為字串或 {value,label,hex}；extra 有值時最後會多一顆「＋ 自訂」（extra.type==='color' 時是行內輸入名稱＋選顏色）。
   // selectedArr 會被直接修改
+  const CIRCLED = ['①', '②', '③', '④', '⑤'];
   function renderChipPicker(containerId, optionsOrFn, selectedArr, extra, opts){
     const container = document.getElementById(containerId);
     let adding = false;
+    const ranked = !!(opts && opts.ranked);
+    const notify = () => { if(opts && typeof opts.onChange === 'function') opts.onChange(); };
     function setSelected(v){
       if(opts && opts.single){ selectedArr.length = 0; selectedArr.push(v); }
-      else if(!selectedArr.includes(v)) selectedArr.push(v);
+      else if(!selectedArr.includes(v)){
+        if(opts && opts.max && selectedArr.length >= opts.max){ showToast(`最多選 ${opts.max} 個`); return; }
+        selectedArr.push(v);
+      }
     }
     function build(){
       const raw = typeof optionsOrFn === 'function' ? optionsOrFn() : optionsOrFn;
       const optList = raw.map(o => typeof o === 'string' ? { value: o, label: o } : o);
-      // 已選的值就算不在目前選項裡也要保留顯示（例如換類別後原本選的材質）
+      // 已選的值就算不在目前選項裡也要保留顯示（例如換類別後原本選的材質、被隱藏的選項）
       selectedArr.forEach(v => { if(!optList.some(o => o.value === v)) optList.push({ value: v, label: v }); });
+      const labelOf = v => (optList.find(o => o.value === v) || { label: v }).label;
       let addHtml = '';
       if(extra){
         addHtml = (extra.type === 'color' && adding)
           ? `<span class="inline-flex items-center gap-1.5 flex-wrap"><input type="text" class="chipAddName px-2 py-1 rounded-lg text-xs" placeholder="顏色名稱" style="width:6.5rem;background:#fff;color:var(--ink);border:1px solid rgba(15,27,45,0.2);"><input type="color" class="chipAddHex" value="#888888" style="width:2rem;height:1.8rem;border:none;background:none;padding:0;"><button type="button" class="chipAddOk btn-press px-2.5 py-1.5 rounded-full text-xs" style="background:var(--sage);color:var(--ink);">加入</button><button type="button" class="chipAddCancel text-xs underline opacity-60">取消</button></span>`
           : `<button type="button" class="chipAdd btn-press px-2.5 py-1.5 rounded-full text-xs" style="border:1px dashed rgba(15,27,45,0.35); color:rgba(15,27,45,0.65);">${escapeHtml(extra.label)}</button>`;
       }
-      container.innerHTML = optList.map(o =>
-        `<button type="button" class="chip btn-press px-2.5 py-1.5 rounded-full text-xs inline-flex items-center gap-1.5" data-val="${escapeHtml(o.value)}">${o.hex ? colorDotHtml(o.value, 11) : ''}${escapeHtml(o.label)}</button>`
-      ).join('') + addHtml;
+      // 排名列：顯示目前的順序，可用 ◀ ▶ 調整（排前面的最重要）
+      const rankRow = (ranked && selectedArr.length >= 2)
+        ? `<div class="rankRow w-full flex flex-wrap items-center gap-x-1.5 gap-y-1 mt-1 text-[11px]" style="width:100%;"><span class="opacity-50 mr-1">排名</span>${selectedArr.map((v, i) => `<span class="rankItem inline-flex items-center rounded px-1.5 py-0.5" style="background:rgba(15,27,45,0.07);">${CIRCLED[i] || (i + 1)}${escapeHtml(labelOf(v))}<button type="button" class="rankMove px-1" data-i="${i}" data-d="-1" style="${i === 0 ? 'opacity:.25;' : ''}">◀</button><button type="button" class="rankMove px-1" data-i="${i}" data-d="1" style="${i === selectedArr.length - 1 ? 'opacity:.25;' : ''}">▶</button></span>`).join('')}</div>`
+        : '';
+      container.innerHTML = optList.map(o => {
+        const ri = ranked ? selectedArr.indexOf(o.value) : -1;
+        return `<button type="button" class="chip btn-press px-2.5 py-1.5 rounded-full text-xs inline-flex items-center gap-1.5" data-val="${escapeHtml(o.value)}">${ri > -1 ? `<span class="rankNo">${CIRCLED[ri] || (ri + 1)}</span>` : ''}${o.hex ? colorDotHtml(o.value, 11) : ''}${escapeHtml(o.label)}</button>`;
+      }).join('') + addHtml + rankRow;
       function paint(){
         container.querySelectorAll('.chip').forEach(btn => {
           const active = selectedArr.includes(btn.dataset.val);
@@ -2917,11 +2948,23 @@
           if(opts && opts.single){
             selectedArr.length = 0;
             if(i === -1) selectedArr.push(v);
+          }else if(i === -1){
+            if(opts && opts.max && selectedArr.length >= opts.max){ showToast(`最多選 ${opts.max} 個`); return; }
+            selectedArr.push(v);
           }else{
-            if(i === -1) selectedArr.push(v); else selectedArr.splice(i, 1);
+            selectedArr.splice(i, 1);
           }
-          paint();
-          if(opts && typeof opts.onChange === 'function') opts.onChange();
+          if(ranked) build(); else paint();
+          notify();
+        });
+      });
+      container.querySelectorAll('.rankMove').forEach(btn => {
+        btn.addEventListener('click', ()=>{
+          const i = parseInt(btn.dataset.i), j = i + parseInt(btn.dataset.d);
+          if(j < 0 || j >= selectedArr.length) return;
+          [selectedArr[i], selectedArr[j]] = [selectedArr[j], selectedArr[i]];
+          build();
+          notify();
         });
       });
       const addBtn = container.querySelector('.chipAdd');
@@ -2980,15 +3023,26 @@
     const cats = categoriesOf(it);
     if(slot === 'outer') return ['outer'];
     if(slot === 'top'){
-      if(cats.includes('短袖Tee') || cats.includes('長袖Tee')) return ['inner', 'solo'];
+      if(cats.includes('短袖Tee') || cats.includes('長袖Tee')) return ['solo', 'inner'];
       if(cats.includes('襯衫')) return ['solo', 'mid'];
       return ['solo'];
     }
     return [];
   }
   function layersOf(it){
-    if(Array.isArray(it.layers) && it.layers.length) return LAYER_ORDER.filter(l => it.layers.includes(l));
+    if(Array.isArray(it.layers) && it.layers.length) return [...new Set(it.layers.filter(l => LAYER_ORDER.includes(l)))];
     return defaultLayers(it);
+  }
+  // 舊資料確認機制：以前沒有「主色／排名」的概念，單色或單一風格沒有疑義就直接視為已確認；
+  // 有兩個以上的，先沿用原本的順序，並請你在「逐件快速標記」裡確認一次
+  function migrateRankFlags(list){
+    let changed = false;
+    list.forEach(it => {
+      if(it.colorsChecked === undefined && ((it.colors || []).length < 2 || itemKind(it) === 'shoes')){ it.colorsChecked = true; changed = true; }
+      if(it.stylesChecked === undefined && (it.styles || []).length < 2){ it.stylesChecked = true; changed = true; }
+      if(it.layersChecked === undefined && (it.layers || []).length < 2){ it.layersChecked = true; changed = true; }
+    });
+    return changed;
   }
   // 舊版資料轉換：單一 layer（base／mid／outer）→ layers 陣列；已指定部位的運動用品視為「可穿搭」
   function migrateLegacyLayer(list){
@@ -2996,7 +3050,7 @@
     list.forEach(it => {
       if(it.layer !== undefined){
         if(!(Array.isArray(it.layers) && it.layers.length) && it.layer){
-          it.layers = it.layer === 'base' ? ['inner', 'solo'] : it.layer === 'mid' ? ['solo', 'mid'] : it.layer === 'outer' ? ['outer'] : [];
+          it.layers = it.layer === 'base' ? ['solo', 'inner'] : it.layer === 'mid' ? ['solo', 'mid'] : it.layer === 'outer' ? ['outer'] : [];
         }
         delete it.layer;
         changed = true;
@@ -3012,6 +3066,16 @@
   function slotLabelOf(it){
     if(slotOfCategories(categoriesOf(it)) === 'sport' && !it.slot) return it.outfitOk === false ? '運動專用（不列入搭配）' : '運動用品（待決定可否穿搭用）';
     return SLOT_LABELS[slotOf(it)];
+  }
+  function wardrobeShapeLine(it){
+    const bits = SINGLE_ATTRS.filter(a => it[a.key]).map(a => `${a.label.replace(/（.*）/, '')} ${escapeHtml(it[a.key])}`);
+    const feat = (it.features && it.features.length) ? `<p class="text-[11px] mt-0.5 opacity-70">設計特徵：${escapeHtml(it.features.join('、'))}</p>` : '';
+    return (bits.length ? `<p class="text-[11px] mt-0.5 opacity-70">${bits.join('・')}</p>` : '') + feat;
+  }
+  function wardrobeStyleLine(it){
+    const st = it.styles || [];
+    if(!st.length) return '';
+    return `<p class="text-[11px] mt-0.5 opacity-70">風格 ${st.map((x, i) => `${CIRCLED[i] || (i + 1)}${escapeHtml(x)}`).join(' ')}</p>`;
   }
   function wardrobeSlotLine(it){
     if(itemKind(it) !== 'apparel') return '';
@@ -3034,6 +3098,16 @@
     { value:'4', label:'4 保暖' }, { value:'5', label:'5 極保暖' },
   ];
   const WARMTH_LABELS = Object.fromEntries(WARMTH_OPTIONS.map(o => [parseInt(o.value), o.label]));
+  // 版型／輪廓／衣長／視覺存在感／穿搭定位／搭配難度（單選）＋設計特徵（可複選、可自訂）
+  const SINGLE_ATTRS = [
+    { key:'fit', label:'版型', opts:['合身','標準','寬鬆','Oversized'] },
+    { key:'silhouette', label:'輪廓', opts:['直筒','繭型','A字','H型','錐形'] },
+    { key:'garmentLen', label:'衣長（上衣／外套／褲長）', opts:['短版','一般','長版'] },
+    { key:'presence', label:'視覺存在感', opts:['低','中','高'] },
+    { key:'role', label:'穿搭定位', opts:['基礎單品','主角單品','輔助單品'] },
+    { key:'difficulty', label:'搭配難度', opts:['低','中','高'] },
+  ];
+  const FEATURE_OPTIONS = ['口袋','抽繩','拼接','Logo','拉鍊','鈕扣','鬆緊帶','連帽','反光','開衩','打褶','抓皺','刷破／破壞'];
   const FUNCTION_OPTIONS = ['防潑水','防水','防風','排汗速乾','透氣','抗UV','保暖發熱'];
 
   // ---------- 單品狀態：可穿／待洗／暫時不能穿／已出清 ----------
@@ -3126,7 +3200,7 @@
   }
 
   // 還缺哪些欄位（搭配與評分都要用到）：衣物看色系、材質、花式、保暖度、風格；鞋子／包包／飾品看色系、材質、類型（鞋子、包包再加風格）
-  const FIELD_LABEL = { colors:'色系', materials:'材質', patterns:'花式', warmth:'保暖度', slot:'部位', outfitOk:'可否穿搭用', types:'類型', styles:'風格' };
+  const FIELD_LABEL = { colorCheck:'主色確認', styleCheck:'風格排名', layerCheck:'層次排序', colors:'色系', materials:'材質', patterns:'花式', warmth:'保暖度', slot:'部位', outfitOk:'可否穿搭用', types:'類型', styles:'風格' };
   function quickTagFields(it){
     const kind = itemKind(it);
     const cfg = KIND_CONFIG[kind];
@@ -3144,6 +3218,9 @@
       }
     }else if(!has('types')) f.push('types');
     if(cfg.fields.includes('styles') && !has('styles') && !sportOnly) f.push('styles');
+    if(!it.colorsChecked && (it.colors || []).length >= 2) f.push('colorCheck');
+    if(!it.stylesChecked && (it.styles || []).length >= 2) f.push('styleCheck');
+    if(!it.layersChecked && (it.layers || []).length >= 2) f.push('layerCheck');
     return f;
   }
   function wardrobeMissingLabels(it){
@@ -3155,10 +3232,10 @@
 
   // ---------- 單品種類：衣物／鞋子／包包／飾品，各自有不同的屬性與評分標準 ----------
   const KIND_CONFIG = {
-    apparel: { label:'衣物', unit:'件', fields:['colors','patterns','materials','seasons','styles','warmth','functions','slot','layers','outfitOk'] },
-    shoes:   { label:'鞋子', unit:'雙', fields:['colors','types','materials','styles','functions'], mainSub:true },
-    bag:     { label:'包包', unit:'個', fields:['colors','types','materials','styles'] },
-    jewelry: { label:'飾品', unit:'件', fields:['colors','types','materials'] },
+    apparel: { label:'衣物', unit:'件', fields:['colors','patterns','materials','seasons','styles','warmth','functions','slot','layers','outfitOk','fit','silhouette','garmentLen','features','presence','role','difficulty'], mainSub:true },
+    shoes:   { label:'鞋子', unit:'雙', fields:['colors','types','materials','styles','functions','presence','role','difficulty'], mainSub:true, scoreMainSub:true },
+    bag:     { label:'包包', unit:'個', fields:['colors','types','materials','styles','features','presence','role','difficulty'], mainSub:true },
+    jewelry: { label:'飾品', unit:'件', fields:['colors','types','materials','presence','role','difficulty'], mainSub:true },
   };
   const KIND_ORDER = ['apparel', 'shoes', 'bag', 'jewelry'];
   function categoriesOf(item){
@@ -3179,7 +3256,7 @@
   };
   function typeOptions(kind){
     const custom = (customOptions.types && customOptions.types[kind]) || [];
-    return [...TYPE_BASE[kind], ...custom.filter(x => !TYPE_BASE[kind].includes(x))];
+    return [...TYPE_BASE[kind], ...custom.filter(x => !TYPE_BASE[kind].includes(x))].filter(x => !((customOptions.hidden.types || {})[kind] || []).includes(x));
   }
   const TYPE_ADD_CACHE = {};
   function typeAdd(kind){
@@ -3195,17 +3272,123 @@
     return TYPE_ADD_CACHE[kind];
   }
 
+
+  // ---------- 管理選項：自訂的可刪除／改名，內建的可隱藏 ----------
+  const OPT_GROUPS = [
+    { key:'styles', label:'風格', field:'styles', base: () => STYLE_OPTIONS },
+    { key:'colors', label:'顏色', field:'colors', base: () => COLOR_FAMILIES.map(c => c.name) },
+    { key:'patterns', label:'花式', field:'patterns', base: () => PATTERN_OPTIONS },
+    { key:'materials', label:'材質', field:'materials', base: () => BASE_MATERIALS },
+    { key:'features', label:'設計特徵', field:'features', base: () => FEATURE_OPTIONS },
+    { key:'type:shoes', label:'鞋子類型', field:'types', kind:'shoes', base: () => TYPE_BASE.shoes },
+    { key:'type:bag', label:'包包類型', field:'types', kind:'bag', base: () => TYPE_BASE.bag },
+    { key:'type:jewelry', label:'飾品類型', field:'types', kind:'jewelry', base: () => TYPE_BASE.jewelry },
+  ];
+  function optCustomList(g){
+    if(g.kind) return customOptions.types[g.kind];
+    if(g.key === 'colors') return customOptions.colors.map(c => c.name);
+    return customOptions[g.key];
+  }
+  function optHiddenList(g){ return g.kind ? customOptions.hidden.types[g.kind] : customOptions.hidden[g.key]; }
+  function optUsage(g, name){
+    const kindOk = it => !g.kind || itemKind(it) === g.kind;
+    return wardrobe.filter(it => kindOk(it) && (it[g.field] || []).includes(name)).length;
+  }
+  // 把每件單品（和願望清單）裡的舊名字換成新名字，newName 為 null 就是移除
+  function optApplyToItems(g, oldName, newName){
+    const fix = list => { let n = 0; list.forEach(it => {
+      const arr = it[g.field]; if(!Array.isArray(arr) || !arr.includes(oldName)) return;
+      if(g.kind && itemKind(it) !== g.kind) return;
+      const out = []; arr.forEach(v => { const nv = v === oldName ? newName : v; if(nv != null && !out.includes(nv)) out.push(nv); });
+      it[g.field] = out; n++;
+    }); return n; };
+    const n = fix(wardrobe); fix(wishlist);
+    saveWardrobe(wardrobe); saveWishlist(wishlist);
+    return n;
+  }
+  function optRename(g, oldName, newName){
+    newName = (newName || '').trim();
+    if(!newName || newName === oldName) return '沒有變更';
+    if(g.base().includes(newName) || optCustomList(g).includes(newName) || (g.key === 'colors' && colorFamilies().some(c => c.name === newName))) return '已經有同名的選項了';
+    if(g.key === 'colors'){ const c = customOptions.colors.find(x => x.name === oldName); if(c) c.name = newName; }
+    else { const l = optCustomList(g); const i = l.indexOf(oldName); if(i > -1) l[i] = newName; }
+    const hl = optHiddenList(g); const hi = hl.indexOf(oldName); if(hi > -1) hl[hi] = newName;
+    optApplyToItems(g, oldName, newName);
+    if(g.key === 'styles'){
+      const nk = {}; Object.keys(outfitSettings.styleCompat).forEach(k => { nk[k.split('|').map(x => x === oldName ? newName : x).sort().join('|')] = outfitSettings.styleCompat[k]; });
+      outfitSettings.styleCompat = nk; saveOutfitSettings();
+    }
+    saveCustomOptions(); refreshWardrobeColorFilter();
+    return null;
+  }
+  function optDelete(g, name){
+    if(g.key === 'colors') customOptions.colors = customOptions.colors.filter(c => c.name !== name);
+    else { const l = optCustomList(g); const i = l.indexOf(name); if(i > -1) l.splice(i, 1); }
+    optApplyToItems(g, name, null);
+    if(g.key === 'styles'){
+      Object.keys(outfitSettings.styleCompat).forEach(k => { if(k.split('|').includes(name)) delete outfitSettings.styleCompat[k]; });
+      saveOutfitSettings();
+    }
+    saveCustomOptions(); refreshWardrobeColorFilter();
+  }
+  function openOptionManager(){
+    let gi = 0, editing = null;
+    function draw(){
+      const g = OPT_GROUPS[gi];
+      const base = g.base(); const custom = optCustomList(g); const hid = optHiddenList(g);
+      const row = (name, isCustom) => {
+        const n = optUsage(g, name), isHid = hid.includes(name);
+        if(editing === name) return `<div class="flex items-center gap-2 py-2" style="border-bottom:1px solid rgba(15,27,45,0.08);"><input class="omInput flex-1 px-2 py-1.5 rounded-lg text-sm" value="${escapeHtml(name)}" style="background:#fff;color:var(--ink);border:1px solid rgba(15,27,45,0.2);"><button type="button" class="omOk btn-press px-3 py-1.5 rounded-lg text-xs" style="background:var(--sage);color:var(--ink);">儲存</button><button type="button" class="omCancel text-xs underline opacity-60">取消</button></div>`;
+        const dot = g.key === 'colors' ? colorDotHtml(name, 12) + ' ' : '';
+        const btns = isCustom
+          ? `<button type="button" class="omRename px-2 py-1 rounded text-xs" data-n="${escapeHtml(name)}" style="background:rgba(15,27,45,0.08);">改名</button><button type="button" class="omDel px-2 py-1 rounded text-xs" data-n="${escapeHtml(name)}" style="background:rgba(176,64,48,0.12);color:var(--rust);">刪除</button>`
+          : `<button type="button" class="omHide px-2 py-1 rounded text-xs" data-n="${escapeHtml(name)}" style="background:rgba(15,27,45,0.08);">${isHid ? '顯示' : '隱藏'}</button>`;
+        return `<div class="flex items-center gap-2 py-2" style="border-bottom:1px solid rgba(15,27,45,0.08);${isHid ? 'opacity:.5;' : ''}"><span class="flex-1 text-sm">${dot}${escapeHtml(name)}${isCustom ? ' <span class="text-[10px] opacity-50">自訂</span>' : ''}${isHid ? ' <span class="text-[10px] opacity-60">（已隱藏）</span>' : ''}</span><span class="text-[11px] opacity-50">${n} 件</span>${btns}</div>`;
+      };
+      detailModalContent.innerHTML = `
+        <div class="tag-hole"></div>
+        <p class="font-display text-xs tracking-widest mb-2" style="color:var(--rust);">管理選項</p>
+        <div class="flex flex-wrap gap-1.5 mb-3">${OPT_GROUPS.map((x, i) => `<button type="button" class="omTab px-2.5 py-1.5 rounded-full text-xs" data-i="${i}" style="background:${i === gi ? 'var(--thread)' : 'rgba(15,27,45,0.06)'};color:var(--ink);font-weight:${i === gi ? 600 : 400};">${x.label}</button>`).join('')}</div>
+        <p class="text-[11px] opacity-60 mb-2">自訂的選項可以改名（會同步到所有單品）或刪除；內建的選項不能刪除，但可以隱藏，之後選單就不會再出現。已經用在單品上的值仍會照常顯示。</p>
+        <div style="max-height:52vh;overflow-y:auto;">${[...base.map(n => row(n, false)), ...custom.map(n => row(n, true))].join('')}${custom.length ? '' : '<p class="text-xs opacity-50 py-2">還沒有自訂的選項，在新增／編輯單品時按「＋ 自訂」就會出現在這裡。</p>'}</div>
+        <div class="flex gap-2 mt-3"><button type="button" id="omClose" class="btn-press flex-1 py-3 rounded-lg font-display tracking-wide text-sm" style="background:var(--sage);color:var(--ink);">完成</button></div>`;
+      const q = sel => detailModalContent.querySelectorAll(sel);
+      q('.omTab').forEach(b => b.addEventListener('click', ()=>{ gi = +b.dataset.i; editing = null; draw(); }));
+      q('.omHide').forEach(b => b.addEventListener('click', ()=>{
+        const l = optHiddenList(g), n = b.dataset.n, i = l.indexOf(n);
+        if(i > -1) l.splice(i, 1); else l.push(n);
+        saveCustomOptions(); draw();
+      }));
+      q('.omRename').forEach(b => b.addEventListener('click', ()=>{ editing = b.dataset.n; draw(); }));
+      q('.omCancel').forEach(b => b.addEventListener('click', ()=>{ editing = null; draw(); }));
+      q('.omOk').forEach(b => b.addEventListener('click', ()=>{
+        const err = optRename(g, editing, detailModalContent.querySelector('.omInput').value);
+        if(err){ showToast(err); if(err === '沒有變更'){ editing = null; draw(); } return; }
+        editing = null; showToast('已改名'); renderWardrobe(); draw();
+      }));
+      q('.omDel').forEach(b => b.addEventListener('click', ()=>{
+        const n = b.dataset.n, c = optUsage(g, n);
+        if(!confirm(c ? `「${n}」有 ${c} 件單品正在使用，刪除後會從這些單品上移除。確定刪除？` : `刪除「${n}」？`)) return;
+        optDelete(g, n); showToast('已刪除'); renderWardrobe(); draw();
+      }));
+      document.getElementById('omClose').addEventListener('click', closeDetail);
+    }
+    draw();
+    detailModal.classList.remove('hidden');
+  }
+
   // 屬性狀態：表單裡暫存所有可能的欄位；鞋子的色系分成主色（單選）與副色
   function newAttrState(){
-    return { colors:[], colorMain:[], colorSubs:[], patterns:[], materials:[], seasons:[], styles:[], types:[], functions:[], warmth:[], slot:[], layers:[], outfitOk:[] };
+    return { colors:[], colorMain:[], colorSubs:[], patterns:[], materials:[], seasons:[], styles:[], types:[], functions:[], warmth:[], slot:[], layers:[], outfitOk:[], features:[], fit:[], silhouette:[], garmentLen:[], presence:[], role:[], difficulty:[] };
   }
   function attrStateFromItem(it){
     const st = newAttrState();
     if(!it) return st;
     const cols = [...(it.colors || [])];
-    if(itemKind(it) === 'shoes'){ st.colorMain = cols.slice(0, 1); st.colorSubs = cols.slice(1); }
+    if(KIND_CONFIG[itemKind(it)].mainSub){ st.colorMain = cols.slice(0, 1); st.colorSubs = cols.slice(1); }
     else st.colors = cols;
-    ['patterns','materials','seasons','styles','types','functions'].forEach(k => { st[k] = [...(it[k] || [])]; });
+    ['patterns','materials','seasons','styles','types','functions','features'].forEach(k => { st[k] = [...(it[k] || [])]; });
+    SINGLE_ATTRS.forEach(a => { if(it[a.key]) st[a.key] = [it[a.key]]; });
     if(it.warmth) st.warmth = [String(it.warmth)];
     if(it.slot) st.slot = [it.slot];
     st.layers = [...(it.layers || [])];
@@ -3216,11 +3399,12 @@
   // cats（選填）：用來判斷「部位指定」與「層次」是否還適用（換了類別就清掉）
   function attrStateToFields(st, kind, cats){
     const cfg = KIND_CONFIG[kind];
-    const f = { colors:[], patterns:[], materials:[], seasons:[], styles:[], types:[], functions:[], warmth:0, slot:'', layers:[], outfitOk:null };
+    const f = { colors:[], patterns:[], materials:[], seasons:[], styles:[], types:[], functions:[], warmth:0, slot:'', layers:[], outfitOk:null, features:[], fit:'', silhouette:'', garmentLen:'', presence:'', role:'', difficulty:'' };
     if(cfg.fields.includes('colors')){
       f.colors = cfg.mainSub ? [...st.colorMain, ...st.colorSubs.filter(c => !st.colorMain.includes(c))] : [...st.colors];
     }
-    ['patterns','materials','seasons','styles','types','functions'].forEach(k => { if(cfg.fields.includes(k)) f[k] = [...st[k]]; });
+    ['patterns','materials','seasons','styles','types','functions','features'].forEach(k => { if(cfg.fields.includes(k)) f[k] = [...st[k]]; });
+    SINGLE_ATTRS.forEach(a => { if(cfg.fields.includes(a.key)) f[a.key] = st[a.key][0] || ''; });
     if(cfg.fields.includes('warmth') && st.warmth[0]) f.warmth = parseInt(st.warmth[0]);
     if(cfg.fields.includes('slot')){
       const derived = cats ? slotOfCategories(cats) : null;
@@ -3232,7 +3416,7 @@
         f.slot = st.slot[0];
       }
       const eff = f.slot || derived;
-      if(st.layers.length && (!eff || ['top', 'outer'].includes(eff))) f.layers = LAYER_ORDER.filter(l => st.layers.includes(l));
+      if(st.layers.length && (!eff || ['top', 'outer'].includes(eff))) f.layers = [...st.layers];
     }
     return f;
   }
@@ -3260,7 +3444,8 @@
     syncColorState(st, kind);
     const only = panelOpts && panelOpts.only;
     const showWx = !(panelOpts && panelOpts.noWeather);
-    const want = k => cfg.fields.includes(k) && (!only || only.includes(k));
+    const aliasOf = { colors: 'colorCheck', styles: 'styleCheck', layers: 'layerCheck' };   // 逐件快速標記的「確認」欄位
+    const want = k => cfg.fields.includes(k) && (!only || only.includes(k) || (aliasOf[k] && only.includes(aliasOf[k])));
     const derivedSlot = slotOfCategories(cats);
     const sportItem = derivedSlot === 'sport';
     const outfitYes = st.outfitOk[0] === 'yes';
@@ -3268,16 +3453,18 @@
     const block = (label, id) => `<div><label class="block text-xs opacity-60 mb-1">${label}</label><div id="${prefix}${id}" class="flex flex-wrap gap-1.5"></div></div>`;
     let html = '';
     if(want('colors')){
-      if(cfg.mainSub) html += block('主色（單選）', 'ColorMainPicker') + block('副色（選填，可複選）', 'ColorSubPicker');
+      if(cfg.mainSub) html += block('主色（單選）', 'ColorMainPicker') + block('副色（選填，最多 2 個）', 'ColorSubPicker');
       else html += block('色系（可複選）', 'ColorPicker');
     }
     if(want('types')) html += block(`${cfg.label}類型`, 'TypePicker');
     if(want('patterns')) html += block('花式（可複選）', 'PatternPicker');
     if(want('materials')) html += block('材質（可複選）', 'MaterialPicker');
     if(want('seasons')) html += block('適穿季節', 'SeasonPicker');
-    if(want('styles')) html += block('風格', 'StylePicker');
+    if(want('styles')) html += block('風格（最多 3 個，排前面的最接近該風格）', 'StylePicker');
     if(showWx && want('warmth')) html += block('保暖度（單選，天氣搭配會用到）', 'WarmthPicker');
     if(showWx && want('functions')) html += block('機能（可複選）', 'FunctionPicker');
+    if(showWx && want('features')) html += block('設計特徵（可複選）', 'FeaturePicker');
+    SINGLE_ATTRS.forEach(a => { if(showWx && want(a.key)) html += block(a.label + '（單選）', 'Single_' + a.key); });
     const showOutfitOk = showWx && want('outfitOk') && sportItem;
     if(showOutfitOk) html += block('可否穿搭用（運動用品，單選）', 'OutfitOkPicker');
     const showSlot = showWx && want('slot') && sportItem && outfitYes;
@@ -3285,14 +3472,14 @@
     const showLayers = showWx && want('layers') && ['top', 'outer'].includes(effSlot);
     if(showLayers){
       const def = defaultLayers({ categories: cats, slot: showSlot ? st.slot[0] : undefined });
-      html += `<div><label class="block text-xs opacity-60 mb-1">層次（可複選，沒選就用預設：${def.length ? def.map(l => LAYER_LABELS[l]).join('、') : '—'}）</label><div id="${prefix}LayerPicker" class="flex flex-wrap gap-1.5"></div><p class="text-[10px] opacity-50 mt-1 leading-relaxed">${LAYER_HINT}</p></div>`;
+      html += `<div><label class="block text-xs opacity-60 mb-1">層次（可複選，排前面的是優先用法；沒選就用預設：${def.length ? def.map(l => LAYER_LABELS[l]).join('、') : '—'}）</label><div id="${prefix}LayerPicker" class="flex flex-wrap gap-1.5"></div><p class="text-[10px] opacity-50 mt-1 leading-relaxed">${LAYER_HINT}</p></div>`;
     }
     container.innerHTML = html;
 
     if(want('colors')){
       if(cfg.mainSub){
         renderChipPicker(prefix + 'ColorMainPicker', colorOptions, st.colorMain, COLOR_ADD, { single: true });
-        renderChipPicker(prefix + 'ColorSubPicker', colorOptions, st.colorSubs, COLOR_ADD);
+        renderChipPicker(prefix + 'ColorSubPicker', colorOptions, st.colorSubs, COLOR_ADD, { max: 2 });
       }else{
         renderChipPicker(prefix + 'ColorPicker', colorOptions, st.colors, COLOR_ADD);
       }
@@ -3301,13 +3488,15 @@
     if(want('patterns')) renderChipPicker(prefix + 'PatternPicker', patternOptions, st.patterns, PATTERN_ADD);
     if(want('materials')) renderChipPicker(prefix + 'MaterialPicker', () => materialOptionsFor(cats), st.materials, MATERIAL_ADD);
     if(want('seasons')) renderChipPicker(prefix + 'SeasonPicker', toOptions(SEASON_OPTIONS), st.seasons);
-    if(want('styles')) renderChipPicker(prefix + 'StylePicker', styleOptions, st.styles, STYLE_ADD);
+    if(want('styles')) renderChipPicker(prefix + 'StylePicker', styleOptions, st.styles, STYLE_ADD, { ranked: true, max: 3 });
     if(showWx && want('warmth')) renderChipPicker(prefix + 'WarmthPicker', WARMTH_OPTIONS, st.warmth, null, { single: true });
     if(showWx && want('functions')) renderChipPicker(prefix + 'FunctionPicker', toOptions(FUNCTION_OPTIONS), st.functions);
+    if(showWx && want('features')) renderChipPicker(prefix + 'FeaturePicker', featureOptions, st.features, FEATURE_ADD);
+    SINGLE_ATTRS.forEach(a => { if(showWx && want(a.key)) renderChipPicker(prefix + 'Single_' + a.key, toOptions(a.opts), st[a.key], null, { single: true, allowClear: true }); });
     const rerender = () => renderAttrPanel(containerId, prefix, getCategories, st, panelOpts);
     if(showOutfitOk) renderChipPicker(prefix + 'OutfitOkPicker', [{ value:'yes', label:'可以用來搭配' }, { value:'no', label:'只在運動時穿' }], st.outfitOk, null, { single: true, onChange: rerender });
     if(showSlot) renderChipPicker(prefix + 'SlotPicker', SLOT_PICK_OPTIONS, st.slot, null, { single: true, onChange: rerender });
-    if(showLayers) renderChipPicker(prefix + 'LayerPicker', LAYER_PICK_OPTIONS, st.layers);
+    if(showLayers) renderChipPicker(prefix + 'LayerPicker', LAYER_PICK_OPTIONS, st.layers, null, { ranked: true });
     return kind;
   }
 
@@ -3387,6 +3576,7 @@
         categories: sel.categories.length ? [...sel.categories] : ['其他'],
         origin: origin.value,
         ...attrStateToFields(attr, kindOfCategories(sel.categories), sel.categories),
+        colorsChecked: true, stylesChecked: true, layersChecked: true,
         rating: rating.value,
         note: document.getElementById('wdNote').value.trim(),
       };
@@ -3617,7 +3807,7 @@
     detailModalContent.innerHTML = `
       <div class="tag-hole"></div>
       <p class="font-display text-xs tracking-widest mb-1" style="color:var(--rust);">批次標記（${cfg.label}）</p>
-      <p class="text-xs opacity-60 mb-3 leading-relaxed">會把下面選的標記加到已選的 ${items.length} 件單品上，原本的標記不會被移除（保暖度是單選，選了就會直接設定）。${cfg.mainSub ? '鞋子的主色只會補在還沒有色系的單品上，副色則是加上去。' : ''}</p>
+      <p class="text-xs opacity-60 mb-3 leading-relaxed">會把下面選的標記加到已選的 ${items.length} 件單品上，原本的標記不會被移除（保暖度是單選，選了就會直接設定）。主色只會補在還沒有色系的單品上，副色則是加上去。</p>
       <div id="wbAttrPanel" class="space-y-3 text-sm"></div>
       <div class="flex gap-2 mt-5">
         <button id="wbApplyBtn" type="button" class="btn-press flex-1 py-3 rounded-lg font-display tracking-wide text-sm" style="background:var(--sage); color:var(--ink);">套用</button>
@@ -3637,7 +3827,8 @@
       const n = items.length;
       wardrobe.forEach(it => {
         if(!wardrobeSelectedIds.has(it.id)) return;
-        ['patterns', 'materials', 'seasons', 'styles', 'types', 'functions'].forEach(k => {
+        SINGLE_ATTRS.forEach(a => { if(add[a.key]) it[a.key] = add[a.key]; });
+        ['patterns', 'materials', 'seasons', 'styles', 'types', 'functions', 'features'].forEach(k => {
           if(!add[k].length) return;
           const cur = Array.isArray(it[k]) ? it[k] : [];
           it[k] = [...new Set([...cur, ...add[k]])];
@@ -3648,7 +3839,7 @@
           if(add.outfitOk === false) delete it.slot;
         }
         if(add.slot && it.outfitOk !== false) it.slot = add.slot;
-        if(add.layers.length && ['top', 'outer'].includes(slotOf(it))) { const ls = new Set([...layersOf(it), ...add.layers]); it.layers = LAYER_ORDER.filter(l => ls.has(l)); }
+        if(add.layers.length && ['top', 'outer'].includes(slotOf(it))) it.layers = [...new Set([...layersOf(it), ...add.layers])];
         if(it.autoFields){
           it.autoFields = it.autoFields.filter(x => !(x === 'warmth' && add.warmth) && !(x === 'functions' && add.functions.length));
         }
@@ -3775,14 +3966,15 @@
             <p class="text-sm font-semibold truncate">${escapeHtml(it.name)}${statusBadge(it)}${it.brand ? ` <span class="text-[11px] font-mono opacity-50">${escapeHtml(it.brand)}</span>` : ''}</p>
             <p class="text-[11px] font-mono opacity-50 mt-0.5">${escapeHtml((it.categories || ['其他']).join('、'))}${it.origin === 'import' ? ' ・ 🌏進口' : ''}${(it.linkedRecordId && linkedCounts[it.linkedRecordId] > 1) ? ' ・ 同筆購入 ' + linkedCounts[it.linkedRecordId] + ' 件' : ''}${(it.seasons && it.seasons.length) ? ' ・ ' + it.seasons.join('') : ''}</p>
             ${it.rating ? `<p class="text-xs mt-0.5" style="color:#b8901f;">${starsText(it.rating)}</p>` : ''}
-            ${(it.colors && it.colors.length) ? `<div class="flex flex-wrap items-center gap-x-2.5 gap-y-1 mt-1.5">${it.colors.map((c, ci) => `<span class="inline-flex items-center gap-1 text-[11px]">${colorDotHtml(c, 10)}${itemKind(it) === 'shoes' ? (ci === 0 ? '主色 ' : '副色 ') : ''}${escapeHtml(c)}</span>`).join('')}</div>` : ''}
+            ${(it.colors && it.colors.length) ? `<div class="flex flex-wrap items-center gap-x-2.5 gap-y-1 mt-1.5">${it.colors.map((c, ci) => `<span class="inline-flex items-center gap-1 text-[11px]">${colorDotHtml(c, 10)}${it.colors.length > 1 ? (ci === 0 ? '主色 ' : '副色 ') : ''}${escapeHtml(c)}</span>`).join('')}</div>` : ''}
             ${wardrobeWxLine(it)}
             ${wardrobeSlotLine(it)}
+            ${wardrobeStyleLine(it)}
             ${wearLineHtml(it, wearMap)}
             ${(it.types && it.types.length) ? `<p class="text-[11px] mt-1 opacity-70">類型：${escapeHtml(it.types.join('、'))}</p>` : ''}
             ${(it.patterns && it.patterns.length) ? `<p class="text-[11px] mt-1 opacity-70">花式：${escapeHtml(it.patterns.join('、'))}</p>` : ''}
             ${(it.materials && it.materials.length) ? `<p class="text-[11px] mt-1 opacity-70">材質：${escapeHtml(it.materials.join('、'))}</p>` : ''}
-            ${(it.styles && it.styles.length) ? `<p class="text-[11px] mt-0.5 opacity-70">風格：${escapeHtml(it.styles.join('、'))}</p>` : ''}
+            ${wardrobeShapeLine(it)}
             ${it.note ? `<p class="text-xs opacity-60 mt-1">${escapeHtml(it.note)}</p>` : ''}
             ${untagged ? `<p class="text-[11px] mt-1.5" style="color:var(--rust);">尚未標記：${wardrobeMissingLabels(it).join('、')}</p>` : ''}
           </div>
@@ -3994,6 +4186,7 @@
   });
   document.getElementById('wardrobeAddBtn').addEventListener('click', ()=> openWardrobeForm(null));
   document.getElementById('wardrobeImportBtn').addEventListener('click', openWardrobeImport);
+  document.getElementById('wardrobeOptMgrBtn').addEventListener('click', openOptionManager);
 
   // ---------- 喜愛度星星 ----------
   function starsText(n){ return '★'.repeat(n) + '☆'.repeat(5 - n); }
@@ -4247,7 +4440,7 @@
       score: saturationScore(peers.length, ks.satType),
       reasons: [`${desc.join('＋')}：衣櫃已有 ${peers.length} ${unit}${notes.length ? `（${notes.join('、')}）` : ''}`],
     } : null;
-    if(cfg.mainSub){
+    if(cfg.scoreMainSub){
       dims.main = colors.length ? peerAttrDimension([colors[0]], w => (w.colors || []).slice(0, 1), peers, cap, '主色', '比對範圍內', unit) : null;
       dims.sub = colors.length > 1 ? peerAttrDimension(colors.slice(1), w => (w.colors || []).slice(1), peers, cap, '副色', '比對範圍內', unit) : null;
     }else{
@@ -4261,7 +4454,7 @@
     if(types.length && colors.length){
       similar = pool.filter(w => {
         if(!sharesAny(w.types, types)) return false;
-        if(cfg.mainSub ? (w.colors || [])[0] !== colors[0] : !sharesAny(w.colors, colors)) return false;
+        if(cfg.scoreMainSub ? (w.colors || [])[0] !== colors[0] : !sharesAny(w.colors, colors)) return false;
         if(mats.length && (w.materials || []).length && !sharesAny(w.materials, mats)) return false;
         if(hasStyle && styles.length && (w.styles || []).length && !sharesAny(w.styles, styles)) return false;
         return true;
@@ -4411,10 +4604,12 @@
     const prevF = JSON.stringify(it.functions || []);
     ['colors', 'patterns', 'materials', 'seasons', 'styles', 'types', 'functions'].forEach(k => { it[k] = f[k]; });
     it.warmth = f.warmth;
+    if(f.features !== undefined){ if(f.features.length) it.features = f.features; else delete it.features; SINGLE_ATTRS.forEach(a => { if(f[a.key]) it[a.key] = f[a.key]; else delete it[a.key]; }); }
     if(f.slot) it.slot = f.slot; else delete it.slot;
     if(f.layers && f.layers.length) it.layers = f.layers; else delete it.layers;
     delete it.layer;
     if(f.outfitOk === true || f.outfitOk === false) it.outfitOk = f.outfitOk; else delete it.outfitOk;
+    it.colorsChecked = true; it.stylesChecked = true; it.layersChecked = true;   // 在這裡存過＝已確認主色、風格排名、層次順序
     let auto = Array.isArray(it.autoFields) ? it.autoFields : [];
     if(it.warmth !== prevW) auto = auto.filter(x => x !== 'warmth');
     if(JSON.stringify(it.functions || []) !== prevF) auto = auto.filter(x => x !== 'functions');
@@ -5206,7 +5401,7 @@
     if(missing.length) return { outfits: [], missing, conflicts, ctx };
 
     // 指定顏色：上身、下身、鞋、外層（指定外層顏色＝一定要穿外層）
-    const anyColor = (it, cols) => (it.colors || []).some(c => cols.includes(c));
+    const anyColor = (it, cols) => cols.includes((it.colors || [])[0]);   // 指定顏色看「主色」
     const filt = (arr, cols, label) => {
       if(!cols || !cols.length) return arr;
       const r = arr.filter(it => anyColor(it, cols) || lockedIds.has(it.id));
@@ -5592,7 +5787,7 @@
   updatePreview();
   renderAllRecords();
   renderMonth();
-  if(migrateLegacyLayer(wardrobe)) saveWardrobe(wardrobe);
+  { const c1 = migrateLegacyLayer(wardrobe), c2 = migrateRankFlags(wardrobe); if(c1 || c2) saveWardrobe(wardrobe); }
   initOutfitPage();
   renderScoreSettings();
   renderWishlist();
