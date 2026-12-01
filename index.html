@@ -2812,9 +2812,11 @@
   function computeWearStats(){
     const m = {};
     wearLog.forEach(e => (e.itemIds || []).forEach(id => {
-      const x = m[id] || (m[id] = { count: 0, last: '' });
+      const x = m[id] || (m[id] = { count: 0, last: '', comfortSum: 0, comfortN: 0, cold: 0, ok: 0, hot: 0 });
       x.count++;
       if(e.date > x.last) x.last = e.date;
+      if(e.comfort){ x.comfortSum += e.comfort; x.comfortN++; }
+      if(e.tempFeel && x[e.tempFeel] !== undefined) x[e.tempFeel]++;
     }));
     return m;
   }
@@ -3268,7 +3270,17 @@
   function wearLineHtml(it, wearMap){
     if(!wearLog.length) return '';
     const ws = wearMap && wearMap[it.id];
-    return `<p class="text-[11px] mt-0.5 opacity-60">${ws ? `穿過 ${ws.count} 次 ・ 上次 ${wearAgo(ws.last)}` : '穿搭紀錄中還沒穿過'}</p>`;
+    const comfortTxt = ws && ws.comfortN ? ` ・ 平均舒適 ${(ws.comfortSum / ws.comfortN).toFixed(1)}★` : '';
+    return `<p class="text-[11px] mt-0.5 opacity-60">${ws ? `穿過 ${ws.count} 次 ・ 上次 ${wearAgo(ws.last)}${comfortTxt}` : '穿搭紀錄中還沒穿過'}</p>` + wearFeelHint(it, ws);
+  }
+  // 溫度感受提示（只提示，不會自動改保暖度）：衣物有 2 筆以上同方向、且過半數的感受時才顯示
+  function wearFeelHint(it, ws){
+    if(!ws || itemKind(it) !== 'apparel') return '';
+    const n = (ws.cold || 0) + (ws.ok || 0) + (ws.hot || 0);
+    const pick = (k, txt) => (ws[k] >= 2 && ws[k] > n / 2) ? txt : '';
+    const msg = pick('cold', it.warmth ? '穿這件常覺得偏冷，保暖度可能高估了' : '穿這件常覺得偏冷')
+      || pick('hot', it.warmth ? '穿這件常覺得偏熱，保暖度可能低估了' : '穿這件常覺得偏熱');
+    return msg ? `<p class="text-[11px] mt-0.5" style="color:var(--rust);">🌡 ${msg}（${ws[msg.includes('偏冷') ? 'cold' : 'hot']}/${n} 次）</p>` : '';
   }
 
   // 還缺哪些欄位（搭配與評分都要用到）：衣物看色系、材質、花式、保暖度、風格；鞋子／包包／飾品看色系、材質、類型（鞋子、包包再加風格）
@@ -5095,6 +5107,14 @@
     }).join('');
   }
 
+  // 穿起來的感覺：溫度感受・喜歡・舒適（舊紀錄只有喜歡程度）
+  function wearFeelLine(e){
+    const parts = [];
+    if(e.tempFeel && TEMP_FEEL_LABEL[e.tempFeel]) parts.push(TEMP_FEEL_LABEL[e.tempFeel]);
+    if(e.rating) parts.push(`喜歡 ★${e.rating}`);
+    if(e.comfort) parts.push(`舒適 ★${e.comfort}`);
+    return (e.tempFeel || e.comfort) ? `<p class="text-[11px] opacity-60 mt-0.5">${parts.join('・')}</p>` : '';
+  }
   function renderWearLogView(){
     const list = document.getElementById('wearLogList');
     const empty = document.getElementById('wearLogEmpty');
@@ -5126,6 +5146,7 @@
           <span class="text-[11px] font-mono opacity-60">${escapeHtml(wx.join(' ・ ') || '沒有記錄天氣')}</span>
           ${e.rating ? `<span class="wearStars text-sm" style="color:#b8901f; letter-spacing:.06em;">${starsText(e.rating)}</span>` : ''}
         </div>
+        ${wearFeelLine(e)}
         <div class="mt-2 pt-2" style="border-top:1px dashed rgba(15,27,45,0.15);">${wearOutfitRowsHtml(e.itemIds || [])}</div>
         ${e.note ? `<p class="text-xs opacity-70 mt-2">${escapeHtml(e.note)}</p>` : ''}
         <div class="flex justify-end gap-2 mt-2">
@@ -5145,14 +5166,26 @@
     renderWearLogSummary();
   }
 
-  // 記錄／編輯一套穿搭：挑單品（可搜尋、可從最近穿過的快速加入、可複製上一套）＋溫度、天氣、感覺、備註
+  // 記錄／編輯一套穿搭：依部位一列一列挑單品（可搜尋）＋溫度、天氣、溫度感受、喜歡程度、舒適度、備註
+  // 溫度感受：tempFeel（'cold' 偏冷／'ok' 剛好／'hot' 偏熱，選填）；喜歡程度沿用舊欄位 rating；舒適度 comfort（1–5，選填）
+  const TEMP_FEEL_OPTIONS = [{ value:'cold', label:'🥶 偏冷' }, { value:'ok', label:'🙂 剛好' }, { value:'hot', label:'🥵 偏熱' }];
+  const TEMP_FEEL_LABEL = { cold:'偏冷', ok:'剛好', hot:'偏熱' };
+  // 冷卻提醒（只在紀錄表單提示，不影響自動搭配）：這些部位的單品在幾天內穿過會標示出來
+  // 之後 B2 冷卻規則會把天數與部位改成可在設定調整
+  const WEAR_COOL_DAYS = 3;
+  const WEAR_COOL_SLOTS = ['top', 'bottom', 'socks', 'accessory'];
+  // 一次只會穿一件的部位：點別件會直接取代
+  const WEAR_SINGLE_SLOTS = ['bottom', 'shoes'];
+  function wearDayDiff(a, b){ return Math.round((new Date(b + 'T00:00:00') - new Date(a + 'T00:00:00')) / 86400000); }
   function openWearLogForm(entryId, prefill){
     const existing = entryId ? wearLog.find(e => e.id === entryId) : null;
     const ids = new Set(existing ? (existing.itemIds || []) : ((prefill && prefill.itemIds) || []));
     const conds = existing ? [...(existing.conditions || [])] : [...((prefill && prefill.conditions) || [])];
     const rating = { value: existing ? (existing.rating || 0) : 0 };
+    const comfort = { value: existing ? (existing.comfort || 0) : 0 };
+    const feel = existing && existing.tempFeel ? [existing.tempFeel] : [];
     const inputStyle = 'background:#fff;color:var(--ink);border:1px solid rgba(15,27,45,0.15);';
-    const lastEntry = [...wearLog].sort((a, b) => b.date.localeCompare(a.date) || (b.createdAt || '').localeCompare(a.createdAt || ''))[0];
+    const today = todayStr();
 
     detailModalContent.innerHTML = `
       <div class="tag-hole"></div>
@@ -5160,31 +5193,32 @@
       <div class="space-y-3 text-sm">
         <div>
           <label class="block text-xs opacity-60 mb-1">日期</label>
-          <input id="wlDate" type="date" value="${existing ? existing.date : todayStr()}" class="w-full px-3 py-2 rounded-lg text-sm" style="${inputStyle}">
+          <input id="wlDate" type="date" max="${today}" value="${existing ? existing.date : today}" class="w-full px-3 py-2 rounded-lg text-sm" style="${inputStyle}">
         </div>
         <div>
-          <div class="flex items-center justify-between mb-1">
-            <label class="text-xs opacity-60">穿了哪些單品（已選 <span id="wlCount">0</span> 件）</label>
-            ${lastEntry ? '<button id="wlCopyLast" type="button" class="text-[11px] underline" style="color:rgba(15,27,45,0.6);">複製上一套</button>' : ''}
-          </div>
-          <div id="wlSelected" class="flex flex-wrap gap-1.5 mb-2"></div>
-          <div id="wlRecentWrap" class="mb-2"><p class="text-[11px] opacity-50 mb-1">最近穿過（點一下加入）</p><div id="wlRecent" class="flex flex-wrap gap-1.5"></div></div>
-          <input id="wlSearch" type="text" placeholder="搜尋品名、品牌或類別…" class="w-full mb-1.5 px-3 py-2 rounded-lg text-sm" style="${inputStyle}">
-          <div id="wlList" style="max-height:13rem; overflow-y:auto;"></div>
+          <label class="block text-xs opacity-60 mb-1">穿了哪些單品（已選 <span id="wlCount">0</span> 件，點部位展開挑選）</label>
+          <input id="wlSearch" type="text" placeholder="搜尋品名、品牌或類別…" class="w-full mb-2 px-3 py-2 rounded-lg text-sm" style="${inputStyle}">
+          <div id="wlSlots" class="space-y-1.5"></div>
         </div>
-        <div class="grid grid-cols-2 gap-3">
-          <div>
-            <label class="block text-xs opacity-60 mb-1">體感溫度 °C（選填）</label>
-            <input id="wlTemp" type="number" step="1" value="${existing ? (existing.temp !== null && existing.temp !== undefined ? existing.temp : '') : (prefill && prefill.temp !== null && prefill.temp !== undefined ? prefill.temp : '')}" class="w-full px-3 py-2 rounded-lg text-sm font-mono" style="${inputStyle}">
-          </div>
-          <div>
-            <label class="block text-xs opacity-60 mb-1">這套穿起來的感覺</label>
-            <div id="wlRating" class="flex items-center"></div>
-          </div>
+        <div>
+          <label class="block text-xs opacity-60 mb-1">體感溫度 °C（選填）</label>
+          <input id="wlTemp" type="number" inputmode="numeric" step="1" value="${existing ? (existing.temp !== null && existing.temp !== undefined ? existing.temp : '') : (prefill && prefill.temp !== null && prefill.temp !== undefined ? prefill.temp : '')}" class="w-full px-3 py-2 rounded-lg text-sm font-mono" style="${inputStyle}">
         </div>
         <div>
           <label class="block text-xs opacity-60 mb-1">天氣（可複選）</label>
           <div id="wlConds" class="flex flex-wrap gap-1.5"></div>
+        </div>
+        <div>
+          <label class="block text-xs opacity-60 mb-1">溫度感受（選填）</label>
+          <div id="wlFeel" class="flex flex-wrap gap-1.5"></div>
+        </div>
+        <div>
+          <label class="block text-xs opacity-60 mb-1">喜歡程度</label>
+          <div id="wlRating" class="flex items-center"></div>
+        </div>
+        <div>
+          <label class="block text-xs opacity-60 mb-1">舒適度（選填）</label>
+          <div id="wlComfort" class="flex items-center"></div>
         </div>
         <div>
           <label class="block text-xs opacity-60 mb-1">備註（選填）</label>
@@ -5197,61 +5231,100 @@
       </div>
     `;
     detailModal.classList.remove('hidden');
-    renderStarPicker('wlRating', rating);
     renderChipPicker('wlConds', toOptions(WEAR_CONDITIONS), conds);
+    renderChipPicker('wlFeel', TEMP_FEEL_OPTIONS, feel, null, { single: true, allowClear: true });
+    renderStarPicker('wlRating', rating);
+    renderStarPicker('wlComfort', comfort);
 
     const candidates = ownedItems().concat(wardrobe.filter(w => itemStatus(w) === 'retired' && ids.has(w.id)));
     const wm = computeWearStats();
+    const openSlots = new Set();
 
-    function paintSelected(){
+    // 冷卻提醒：以這筆紀錄的日期為準，往前 WEAR_COOL_DAYS 天內穿過（不含這筆本身）
+    function coolNote(it){
+      if(!WEAR_COOL_SLOTS.includes(slotOf(it))) return '';
+      const date = document.getElementById('wlDate').value || today;
+      let best = null;
+      wearLog.forEach(e => {
+        if(existing && e.id === existing.id) return;
+        if(!(e.itemIds || []).includes(it.id)) return;
+        const d = wearDayDiff(e.date, date);
+        if(d >= 1 && d <= WEAR_COOL_DAYS && (best === null || d < best)) best = d;
+      });
+      if(best === null) return '';
+      return best === 1 ? '昨天才穿過' : best === 2 ? '前天才穿過' : `${best} 天前穿過`;
+    }
+    function toggleItem(it){
+      const slot = slotOf(it);
+      if(ids.has(it.id)){ ids.delete(it.id); return; }
+      if(WEAR_SINGLE_SLOTS.includes(slot)){
+        [...ids].forEach(id => { const o = wardrobe.find(w => w.id === id); if(o && slotOf(o) === slot) ids.delete(id); });
+      }
+      ids.add(it.id);
+      // 套裝：選了其中一件，提示另一件
+      const p = suitPartnerOf(it);
+      if(p && !ids.has(p.id) && candidates.some(c => c.id === p.id)) showToast(`這件和「${p.name}」是套裝，要的話在「${WEAR_SLOT_SHORT[slotOf(p)]}」加入`);
+    }
+    function paint(){
       document.getElementById('wlCount').textContent = ids.size;
-      document.getElementById('wlSelected').innerHTML = ids.size
-        ? [...ids].map(id => `<button type="button" class="wlRm inline-flex items-center gap-1 text-[11px] px-2 py-1 rounded-full" data-id="${id}" style="background:var(--thread); color:var(--ink);">${escapeHtml(wearItemName(id))} ✕</button>`).join('')
-        : '<p class="text-[11px] opacity-50">還沒選單品</p>';
-      document.querySelectorAll('#wlSelected .wlRm').forEach(b => b.addEventListener('click', ()=>{ ids.delete(b.dataset.id); paintAll(false); }));
-      // 最近穿過：最近 5 筆紀錄裡出現的單品
-      const recentIds = [];
-      [...wearLog].sort((a, b) => b.date.localeCompare(a.date)).slice(0, 5).forEach(e => (e.itemIds || []).forEach(id => {
-        if(!recentIds.includes(id) && candidates.some(c => c.id === id)) recentIds.push(id);
-      }));
-      const wrap = document.getElementById('wlRecentWrap');
-      wrap.classList.toggle('hidden', recentIds.length === 0);
-      document.getElementById('wlRecent').innerHTML = recentIds.slice(0, 14).map(id => `<button type="button" class="wlQuick text-[11px] px-2 py-1 rounded-full" data-id="${id}" style="background:${ids.has(id) ? 'var(--thread)' : 'rgba(15,27,45,0.07)'}; color:var(--ink);">${escapeHtml(wearItemName(id))}</button>`).join('');
-      document.querySelectorAll('#wlRecent .wlQuick').forEach(b => b.addEventListener('click', ()=>{
-        if(ids.has(b.dataset.id)) ids.delete(b.dataset.id); else ids.add(b.dataset.id);
-        paintAll(true);
-      }));
-    }
-    function paintList(){
       const q = document.getElementById('wlSearch').value.trim().toLowerCase();
-      const rows = candidates
-        .filter(it => !q || it.name.toLowerCase().includes(q) || (it.brand || '').toLowerCase().includes(q) || (it.categories || []).join('').toLowerCase().includes(q))
-        .sort((a, b) => (b.acquiredDate || b.addedDate || '').localeCompare(a.acquiredDate || a.addedDate || ''));
-      document.getElementById('wlList').innerHTML = rows.length ? rows.map(it => `
-        <label class="flex items-center gap-2 py-1.5" style="border-bottom:1px solid rgba(15,27,45,0.08);">
-          <input type="checkbox" class="wlChk w-4 h-4 shrink-0" data-id="${it.id}" ${ids.has(it.id) ? 'checked' : ''}>
-          ${it.colors && it.colors.length ? colorDotHtml(it.colors[0], 11) : '<span style="width:11px;display:inline-block;"></span>'}
-          <span class="min-w-0 flex-1"><span class="block text-sm truncate">${escapeHtml(it.name)}${statusBadge(it)}</span><span class="block text-[11px] font-mono opacity-50">${escapeHtml((it.categories || []).join('、'))}${wm[it.id] ? ` ・ 穿過 ${wm[it.id].count} 次` : ''}</span></span>
-        </label>`).join('') : '<p class="text-xs opacity-50 py-3 text-center">沒有符合的單品</p>';
-      document.querySelectorAll('#wlList .wlChk').forEach(chk => chk.addEventListener('change', ()=>{
-        if(chk.checked) ids.add(chk.dataset.id); else ids.delete(chk.dataset.id);
-        paintSelected();
+      const match = it => !q || it.name.toLowerCase().includes(q) || (it.brand || '').toLowerCase().includes(q) || (it.categories || []).join('').toLowerCase().includes(q);
+      // 已選但不在候選裡的（例如已刪除的單品）也要能看到、移除
+      const extraIds = [...ids].filter(id => !candidates.some(c => c.id === id));
+      const html = WEAR_SLOT_ORDER.map(slot => {
+        const all = candidates.filter(it => slotOf(it) === slot)
+          .sort((a, b) => (b.acquiredDate || b.addedDate || '').localeCompare(a.acquiredDate || a.addedDate || ''));
+        const extras = slot === 'none' ? extraIds : [];
+        if(!all.length && !extras.length) return '';
+        const shown = all.filter(match);
+        if(q && !shown.length) return '';
+        const picked = all.filter(it => ids.has(it.id));
+        const open = q ? true : openSlots.has(slot);
+        const chips = picked.map(it => {
+          const cn = coolNote(it);
+          return `<button type="button" class="wlRm inline-flex items-center gap-1 text-[11px] px-2 py-1 rounded-full" data-id="${it.id}" style="background:var(--thread); color:var(--ink);">${escapeHtml(it.name)}${cn ? `<span style="color:var(--rust);">・${cn}</span>` : ''} ✕</button>`;
+        }).concat(extras.map(id => `<button type="button" class="wlRm inline-flex items-center gap-1 text-[11px] px-2 py-1 rounded-full" data-id="${id}" style="background:var(--thread); color:var(--ink);">${escapeHtml(wearItemName(id))} ✕</button>`)).join('');
+        const list = open ? `<div class="mt-1.5" style="max-height:13rem; overflow-y:auto; overscroll-behavior:contain;">${shown.map(it => {
+          const cn = coolNote(it);
+          return `<label class="flex items-center gap-2 py-2" style="border-bottom:1px solid rgba(15,27,45,0.08);">
+            <input type="${WEAR_SINGLE_SLOTS.includes(slot) ? 'radio' : 'checkbox'}" name="wl_${slot}" class="wlChk w-4 h-4 shrink-0" data-id="${it.id}" ${ids.has(it.id) ? 'checked' : ''}>
+            ${it.colors && it.colors.length ? colorDotHtml(it.colors[0], 11) : '<span style="width:11px;display:inline-block;"></span>'}
+            <span class="min-w-0 flex-1"><span class="block text-sm truncate">${escapeHtml(it.name)}${statusBadge(it)}</span><span class="block text-[11px] font-mono opacity-50">${escapeHtml((it.categories || []).join('、'))}${wm[it.id] ? ` ・ 穿過 ${wm[it.id].count} 次` : ''}${cn ? ` ・ <span style="color:var(--rust);opacity:1;">${cn}</span>` : ''}</span></span>
+          </label>`;
+        }).join('')}</div>` : '';
+        return `<div class="rounded-lg px-3 py-2" style="background:rgba(15,27,45,0.04);">
+          <button type="button" class="wlSlotHead w-full flex items-center justify-between text-left" data-slot="${slot}" style="min-height:2.25rem;">
+            <span class="text-xs font-semibold">${WEAR_SLOT_SHORT[slot]}${picked.length ? `<span class="font-normal opacity-60">（${picked.length}）</span>` : ''}${WEAR_SINGLE_SLOTS.includes(slot) ? '<span class="font-normal opacity-40 text-[10px]"> 單選</span>' : ''}</span>
+            <span class="text-xs opacity-50">${open ? '收合 ▴' : '挑選 ▾'}</span>
+          </button>
+          ${chips ? `<div class="flex flex-wrap gap-1.5 mt-1">${chips}</div>` : ''}
+          ${list}
+        </div>`;
+      }).join('');
+      const box = document.getElementById('wlSlots');
+      box.innerHTML = html || '<p class="text-xs opacity-50 py-3 text-center">沒有符合的單品</p>';
+      box.querySelectorAll('.wlSlotHead').forEach(b => b.addEventListener('click', ()=>{
+        const s = b.dataset.slot;
+        if(openSlots.has(s)) openSlots.delete(s); else openSlots.add(s);
+        paint();
+      }));
+      box.querySelectorAll('.wlRm').forEach(b => b.addEventListener('click', ()=>{ ids.delete(b.dataset.id); paint(); }));
+      box.querySelectorAll('.wlChk').forEach(chk => chk.addEventListener('click', ()=>{
+        const it = wardrobe.find(w => w.id === chk.dataset.id);
+        if(it) toggleItem(it);
+        paint();
       }));
     }
-    function paintAll(withList){ paintSelected(); if(withList !== false) paintList(); else paintList(); }
-    document.getElementById('wlSearch').addEventListener('input', paintList);
-    const copyBtn = document.getElementById('wlCopyLast');
-    if(copyBtn) copyBtn.addEventListener('click', ()=>{
-      (lastEntry.itemIds || []).forEach(id => { if(candidates.some(c => c.id === id)) ids.add(id); });
-      paintAll(true);
-    });
-    paintAll(true);
+    document.getElementById('wlSearch').addEventListener('input', paint);
+    document.getElementById('wlDate').addEventListener('change', paint);
+    paint();
 
     document.getElementById('wlCancel').addEventListener('click', closeDetail);
     document.getElementById('wlSave').addEventListener('click', ()=>{
       if(ids.size === 0){ alert('請至少選一件單品'); return; }
       const date = document.getElementById('wlDate').value;
       if(!date){ alert('請選擇日期'); return; }
+      if(date > today){ alert('日期不能是未來，請改成今天或之前'); return; }
       const tempRaw = document.getElementById('wlTemp').value;
       const data = {
         date,
@@ -5261,11 +5334,17 @@
         rating: rating.value,
         note: document.getElementById('wlNote').value.trim(),
       };
+      // 選填欄位：沒填就不存，舊紀錄維持原樣
+      const applyOptional = obj => {
+        if(feel[0]) obj.tempFeel = feel[0]; else delete obj.tempFeel;
+        if(comfort.value) obj.comfort = comfort.value; else delete obj.comfort;
+        return obj;
+      };
       if(existing){
         const i = wearLog.findIndex(e => e.id === existing.id);
-        if(i !== -1) wearLog[i] = { ...wearLog[i], ...data };
+        if(i !== -1) wearLog[i] = applyOptional({ ...wearLog[i], ...data });
       }else{
-        wearLog.push({ id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), ...data, createdAt: new Date().toISOString() });
+        wearLog.push(applyOptional({ id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), ...data, createdAt: new Date().toISOString() }));
       }
       saveWearLog(wearLog);
       renderWearLogView();
