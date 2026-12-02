@@ -3894,6 +3894,7 @@
             <select id="wdSuit" class="w-full px-3 py-2.5 rounded-lg text-sm" style="${inputStyle}"></select>
             <input id="wdSuitName" type="text" placeholder="套裝名稱（選填，例如：灰色西裝 setup）" class="w-full px-3 py-2 rounded-lg text-sm" style="${inputStyle}">
             <p class="text-[10px] opacity-50 leading-relaxed">一件只能屬於一套；已經在別的套裝裡的單品不會列出，要先到那件解除。兩件會自動互相連結，名稱也會同步。</p>
+            <p class="text-[10px] opacity-50 leading-relaxed">可拆內膽的外套：外殼、內膽各記一件（內膽的層次選「中層、外層」），再在這裡互相連結。自動搭配會讓內膽裝進外殼一起穿，也可以各自單穿。</p>
           </div>
           <div class="rounded-lg p-3 space-y-2" style="background:rgba(15,27,45,0.04);">
             <label class="block text-xs opacity-60">不能一起搭（選填）：自動搭配不會讓這幾件和這件同時出現</label>
@@ -7097,8 +7098,15 @@
   const PULLOVERS = ['衛衣', '帽T', '針織衫'];
   const TEE_LIKE = ['T恤', '長袖T', '背心', '機能衫'];
   const WL_RANK = { ok: 0, special: 1, no: 2 };
+  // 可拆內膽：兩件都是上身（外套／上衣）、而且互相連結成「套裝」＝外殼＋內膽，本來就設計成疊在一起
+  function isDetachableSet(a, b){
+    if(!a || !b || a.virtual || b.virtual) return false;
+    return (a.suitWith === b.id || b.suitWith === a.id) && isUpperSlot(slotOf(a)) && isUpperSlot(slotOf(b));
+  }
   function layerPairCompat(under, over){
     if(!under || !over) return { status: 'ok', reasons: [], via: [] };
+    // 內膽裝進它自己的外殼：不套用「外套在裡面」、厚度、版型的疊穿規則
+    if(isDetachableSet(under, over)) return { status: 'ok', reasons: [], via: [`「${under.name}」當內膽裝進「${over.name}」`] };
     if(under.virtual) return { status: 'ok', reasons: [], via: [] };   // 衣櫃外建議的內搭＝薄的圓領內著
     const UT = garmentTypesOf(under), OT = garmentTypesOf(over);
     const UN = necklinesOf(under), ON = necklinesOf(over);
@@ -7677,7 +7685,9 @@
     // 搭配理由
     const reasons = [];
     reasons.push(`風格：${main}為主${sec ? `、${sec}為輔` : ''}${s.st.coh >= 0.8 ? '，單品之間彼此相容' : s.st.coh < 0.55 ? '，混搭程度較高' : ''}${s.st.scattered ? '（風格有點分散）' : ''}`);
-    if(s.st.suit) reasons.push(`成套穿：${s.st.suit.name || '套裝'}（${itemDesc(s.st.suit.a)}＋${itemDesc(s.st.suit.b)}）`);
+    if(s.st.suit) reasons.push(isDetachableSet(s.st.suit.a, s.st.suit.b)
+      ? `外殼＋內膽一起穿：${s.st.suit.name ? s.st.suit.name + '（' : ''}${itemDesc(s.st.suit.a)}＋${itemDesc(s.st.suit.b)}${s.st.suit.name ? '）' : ''}`
+      : `成套穿：${s.st.suit.name || '套裝'}（${itemDesc(s.st.suit.a)}＋${itemDesc(s.st.suit.b)}）`);
     s.ma.good.forEach(t => reasons.push(`材質：${t}`));
     s.co.good.forEach(t => reasons.push(`顏色：${t}`));
     s.pr.good.forEach(t => reasons.push(`比例：${t}`));
@@ -8201,7 +8211,8 @@
     const midsP = pool(mids, 'mid', 2, 1), outersP = pool(outers, 'outer', 3, 2);
     const hasLockedLayers = p => lockedLayered.every(it => ['base', 'mid', 'outer'].some(r => p[r] && p[r].id === it.id));
     const suitOk = p => {
-      if(ctx.suit === 'no') return !suitPairIn(p);
+      // 不要套裝：只擋上下身成套的；外殼＋內膽（兩件都是上身）不算
+      if(ctx.suit === 'no'){ const sp = suitPairIn(p); return !sp || isDetachableSet(sp.a, sp.b); }
       if(ctx.suit === 'yes') return suitPairs.some(sp => p.bottom === sp.bottom && ['base', 'mid', 'outer'].some(r => p[r] === sp.upper));
       return true;
     };
@@ -8466,11 +8477,14 @@
       // 溫差大：寫出早晚、中午各穿什麼
       if(ctx.w.split){
         // 單品沒有品類時描述只剩顏色（例如「綠色」），補上部位名稱
-        const dd = r => { const d = itemDesc(parts[r]); return /色$/.test(d) ? d + ({ outer: '外套', mid: '中層', base: '上衣', inner: '內搭' })[r] : d; };
+        const dd0 = r => { const d = itemDesc(parts[r]); return /色$/.test(d) ? d + ({ outer: '外套', mid: '中層', base: '上衣', inner: '內搭' })[r] : d; };
+        // 兩層描述一樣時（例如外殼和內膽都是「綠色外套」）改用品名，才分得出來
+        const dupDesc = ['outer', 'mid', 'base', 'inner'].filter(r => parts[r]).map(dd0);
+        const dd = r => { const d = dd0(r); return dupDesc.filter(x => x === d).length > 1 ? `「${parts[r].name}」` : d; };
         const up = ['outer', 'mid', 'base', 'inner'].filter(r => parts[r]).map(dd);
         const dayUp = ['mid', 'base', 'inner'].filter(r => parts[r]).map(dd);
         o.dayPlan = parts.outer
-          ? `早晚 ${ctx.w.low}°：${up.join('＋')}｜中午 ${ctx.w.high}°：脫掉${itemDesc(parts.outer)}，穿${dayUp.join('＋')}`
+          ? `早晚 ${ctx.w.low}°：${up.join('＋')}｜中午 ${ctx.w.high}°：脫掉${dd('outer')}，穿${dayUp.join('＋')}`
           : `早晚 ${ctx.w.low}°／中午 ${ctx.w.high}°：都穿${up.join('＋')}（沒有可以脫的外套）`;
         o.report.reasons.push(`溫差：${o.dayPlan}`);
       }
