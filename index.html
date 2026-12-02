@@ -3650,7 +3650,7 @@
 
   // 屬性狀態：表單裡暫存所有可能的欄位；鞋子的色系分成主色（單選）與副色
   function newAttrState(){
-    return { colors:[], colorMain:[], colorSubs:[], patterns:[], materials:[], seasons:[], styles:[], types:[], functions:[], warmth:[], slot:[], layers:[], outfitOk:[], features:[], fit:[], silhouette:[], silhouette2:[], garmentLen:[], presence:[], role:[], difficulty:[], shoeVolume:[], garmentType:[], neckline:[] };
+    return { colors:[], colorMain:[], colorSubs:[], patterns:[], materials:[], seasons:[], styles:[], types:[], functions:[], warmth:[], slot:[], layers:[], outfitOk:[], features:[], fit:[], silhouette:[], silhouette2:[], garmentLen:[], presence:[], role:[], difficulty:[], shoeVolume:[], garmentType:[], neckline:[], revColors:[], revPatterns:[], revMaterials:[] };
   }
   function attrStateFromItem(it){
     const st = newAttrState();
@@ -3664,6 +3664,9 @@
     if(it.slot) st.slot = [it.slot];
     st.layers = [...(it.layers || [])];
     if(it.outfitOk === true) st.outfitOk = ['yes']; else if(it.outfitOk === false) st.outfitOk = ['no'];
+    // 雙面穿的另一面（選填）
+    const rv = it.reverse || {};
+    st.revColors = [...(rv.colors || [])]; st.revPatterns = [...(rv.patterns || [])]; st.revMaterials = [...(rv.materials || [])];
     return st;
   }
   // 只留下這個種類用得到的欄位，其他一律清空，避免殘留資料影響評分
@@ -3750,6 +3753,9 @@
     if(showWx && want('warmth')) add('wear', block('保暖度（天氣搭配會用到）', 'WarmthPicker'), 'warmth');
     if(showWx && want('functions')) add('wear', block('機能（可複選）', 'FunctionPicker'), 'functions');
     if(showWx && want('features')) add('shape', block('設計特徵（可複選）', 'FeaturePicker'), 'features');
+    // 雙面穿：勾了才出現「另一面」（選填；沒填就把色系順序對調當另一面）
+    const showRev = showWx && want('features') && !only && st.features.includes('雙面穿');
+    if(showRev) add('shape', `<div class="rounded-lg p-2.5 space-y-2" style="background:rgba(15,27,45,0.04);"><p class="text-xs font-semibold opacity-70">另一面（雙面穿，選填）</p><p class="text-[10px] opacity-50 leading-relaxed -mt-1">沒填的項目沿用正面；色系沒填就把正面的色系順序對調（例如「綠、米/卡其」→ 另一面是米/卡其）</p>${block('另一面的色系（可複選，第一個是主色）', 'RevColorPicker')}${block('另一面的花式', 'RevPatternPicker')}${block('另一面的材質', 'RevMaterialPicker')}</div>`);
     const silGroup = (panelOpts && panelOpts.silGroup) || silGroupOfSlot(effSlot);
     const silTag = SIL_GROUP_LABEL[silGroup] ? `・${SIL_GROUP_LABEL[silGroup]}` : '';
     SINGLE_ATTRS.forEach(a => {
@@ -3801,7 +3807,12 @@
     if(want('styles')) renderChipPicker(prefix + 'StylePicker', styleOptions, st.styles, STYLE_ADD, { ranked: true, max: 3, collapse: many('styles') });
     if(showWx && want('warmth')) renderSelectPicker(prefix + 'WarmthPicker', WARMTH_OPTIONS, st.warmth, { placeholder: '未選' });
     if(showWx && want('functions')) renderChipPicker(prefix + 'FunctionPicker', toOptions(FUNCTION_OPTIONS), st.functions);
-    if(showWx && want('features')) renderChipPicker(prefix + 'FeaturePicker', featureOptions, st.features, FEATURE_ADD, { collapse: many('features') });
+    if(showWx && want('features')) renderChipPicker(prefix + 'FeaturePicker', featureOptions, st.features, FEATURE_ADD, { collapse: many('features'), onChange: () => { if(st.features.includes('雙面穿') !== showRev) rerender(); } });
+    if(showRev){
+      renderChipPicker(prefix + 'RevColorPicker', colorOptions, st.revColors, COLOR_ADD, { ranked: true });
+      renderChipPicker(prefix + 'RevPatternPicker', patternOptions, st.revPatterns, PATTERN_ADD, { collapse: many('patterns') });
+      renderChipPicker(prefix + 'RevMaterialPicker', () => materialOptionsFor(cats), st.revMaterials, MATERIAL_ADD, { collapse: many('materials') });
+    }
     const rerender = () => renderAttrPanel(containerId, prefix, getCategories, st, panelOpts);
     if(st.silhouette2[0] && st.silhouette2[0] === st.silhouette[0]) st.silhouette2.length = 0;
     SINGLE_ATTRS.forEach(a => {
@@ -4042,6 +4053,13 @@
           if(spl.color[0]) savedIt.splice.color = spl.color[0];
           if(spl.pattern[0]) savedIt.splice.pattern = spl.pattern[0];
         }else delete savedIt.splice;
+        // 雙面穿的另一面：有勾雙面穿、且至少填一項才存
+        const rvOut = {};
+        if(attr.revColors.length) rvOut.colors = [...attr.revColors];
+        if(attr.revPatterns.length) rvOut.patterns = [...attr.revPatterns];
+        if(attr.revMaterials.length) rvOut.materials = [...attr.revMaterials];
+        if((savedIt.features || []).includes('雙面穿') && Object.keys(rvOut).length) savedIt.reverse = rvOut;
+        else delete savedIt.reverse;
         // 穿著頻率：只有鞋子會存；沒設定就不寫這個欄位
         if(kindOfCategories(data.categories) === 'shoes' && freq.v !== null) savedIt.wearFreq = freq.v;
         else delete savedIt.wearFreq;
@@ -5814,7 +5832,9 @@
       const dot = x.it && x.it.colors && x.it.colors.length ? colorDotHtml(x.it.colors[0], 11) : '<span style="display:inline-block;width:11px;height:11px;flex-shrink:0;"></span>';
       // 還在衣櫃資料裡的單品：整列可以點，打開單品詳細
       const tap = x.it ? ` wearRowBtn btn-press" role="button" tabindex="0" data-wid="${escapeHtml(x.id)}" style="cursor:pointer;min-height:2rem;` : '" style="';
-      return `<div class="wearRow flex items-center gap-2 py-1${tap}"><span class="wearSlotLabel text-[11px] font-mono shrink-0 opacity-50" style="width:2.6rem;">${label}</span>${dot}<span class="text-sm min-w-0 flex-1" style="word-break:break-word;">${escapeHtml(wearItemName(x.id))}</span>${x.it ? '<span class="text-xs opacity-30 shrink-0">›</span>' : ''}</div>`;
+      const sideIt = x.it && isReversible(x.it) ? sideOfEntry(entry, x.it) : null;   // 雙面穿：標出那天穿哪一面
+      const dot2 = sideIt && sideIt.colors && sideIt.colors.length ? colorDotHtml(sideIt.colors[0], 11) : dot;
+      return `<div class="wearRow flex items-center gap-2 py-1${tap}"><span class="wearSlotLabel text-[11px] font-mono shrink-0 opacity-50" style="width:2.6rem;">${label}</span>${dot2}<span class="text-sm min-w-0 flex-1" style="word-break:break-word;">${escapeHtml(wearItemName(x.id))}${sideIt ? `<span class="text-[11px] opacity-60">（穿${escapeHtml(sideName(sideIt))}那面）</span>` : ''}</span>${x.it ? '<span class="text-xs opacity-30 shrink-0">›</span>' : ''}</div>`;
     }).join('');
   }
   // 每筆穿搭紀錄的風格評分：和自動搭配同一套算法（單品貼近主軸 60%＋單品彼此相容 40%），不存檔，每次即時算
@@ -5904,7 +5924,7 @@
   }
   function wearFigureParts(entry, defs){
     const ids = entry.itemIds || [];
-    const items = ids.map(id => wardrobe.find(w => w.id === id)).filter(Boolean);
+    const items = ids.map(id => wardrobe.find(w => w.id === id)).filter(Boolean).map(it => sideOfEntry(entry, it));   // 雙面穿：畫那天穿的那面
     const lm = wearLayerMap(entry);
     const first = slot => items.find(it => !lm[it.id] && slotOf(it) === slot);
     const upper = [];
@@ -6155,6 +6175,8 @@
     const feel = existing && existing.tempFeel ? [existing.tempFeel] : [];
     // 上身層次：這筆紀錄裡每件上身單品放在哪一層（外套／中層／上衣／內搭），不受單品本身分類限制
     const lm = existing ? wearLayerMap(existing) : { ...wearInferLayers([...ids]), ...((prefill && prefill.layerMap) || {}) };
+    // 雙面穿：這筆穿哪一面（'B'＝另一面；沒記＝正面）
+    const sides = { ...((existing ? existing.sides : (prefill && prefill.sides)) || {}) };
     const inputStyle = 'background:#fff;color:var(--ink);border:1px solid rgba(15,27,45,0.15);';
     const today = todayStr();
 
@@ -6289,7 +6311,8 @@
         const open = q ? true : openSlots.has(slot);
         const chips = picked.map(it => {
           const cn = coolNote(it);
-          return `<button type="button" class="wlRm inline-flex items-center gap-1 text-[11px] px-2 py-1 rounded-full" data-id="${it.id}" style="background:var(--thread); color:var(--ink);">${escapeHtml(it.name)}${cn ? `<span style="color:var(--rust);">・${cn}</span>` : ''} ✕</button>`;
+          const sideBtn = isReversible(it) && itemSide(it, 'B') !== it ? `<button type="button" class="wlSide inline-flex items-center gap-1 text-[11px] px-2 py-1 rounded-full" data-id="${it.id}" style="background:rgba(15,27,45,0.08); color:var(--ink); min-height:28px;">穿${escapeHtml(sideName(sides[it.id] === 'B' ? itemSide(it, 'B') : it))}那面 ⇄</button>` : '';
+          return `<button type="button" class="wlRm inline-flex items-center gap-1 text-[11px] px-2 py-1 rounded-full" data-id="${it.id}" style="background:var(--thread); color:var(--ink);">${escapeHtml(it.name)}${cn ? `<span style="color:var(--rust);">・${cn}</span>` : ''} ✕</button>${sideBtn}`;
         }).concat(extras.map(id => `<button type="button" class="wlRm inline-flex items-center gap-1 text-[11px] px-2 py-1 rounded-full" data-id="${id}" style="background:var(--thread); color:var(--ink);">${escapeHtml(wearItemName(id))} ✕</button>`)).join('');
         const list = open ? `<div class="mt-1.5" style="max-height:13rem; overflow-y:auto; overscroll-behavior:contain;">${shown.map(it => {
           const cn = coolNote(it);
@@ -6316,6 +6339,7 @@
         paint();
       }));
       box.querySelectorAll('.wlRm').forEach(b => b.addEventListener('click', ()=>{ ids.delete(b.dataset.id); delete lm[b.dataset.id]; paint(); }));
+      box.querySelectorAll('.wlSide').forEach(b => b.addEventListener('click', ()=>{ const id = b.dataset.id; if(sides[id] === 'B') delete sides[id]; else sides[id] = 'B'; paint(); }));
       box.querySelectorAll('.wlChk').forEach(chk => chk.addEventListener('click', ()=>{
         const it = wardrobe.find(w => w.id === chk.dataset.id);
         if(it) toggleItem(it, chk.dataset.row);
@@ -6353,6 +6377,10 @@
         const map = {};
         [...ids].forEach(id => { const it = wardrobe.find(w => w.id === id); if(isUpperItem(it) && UPPER_LAYERS.includes(lm[id])) map[id] = lm[id]; });
         if(Object.keys(map).length) obj.layerMap = map; else delete obj.layerMap;
+        // 雙面穿：只存這筆有選、而且穿另一面的
+        const sd = {};
+        [...ids].forEach(id => { const it = wardrobe.find(w => w.id === id); if(sides[id] === 'B' && isReversible(it)) sd[id] = 'B'; });
+        if(Object.keys(sd).length) obj.sides = sd; else delete obj.sides;
         return obj;
       };
       if(existing){
@@ -6491,6 +6519,44 @@
     const real = items.filter(it => it && !it.virtual);
     for(let i = 0; i < real.length; i++) for(let j = i + 1; j < real.length; j++) if(ctx.noPair.has(fbPairKey(real[i].id, real[j].id))) return true;
     return false;
+  }
+  // ---- 雙面穿：同一件（同一個 id）有兩面；B 面是一份換了顏色／花式／材質的複本（_side:'B'、_orig 指回原本那件）----
+  const isReversible = it => !!it && !it.virtual && (it.features || []).includes('雙面穿');
+  function itemSide(it, side){
+    if(!isReversible(it)) return it;
+    const orig = it._orig || it;
+    if(side !== 'B') return orig;
+    const r = orig.reverse || {};
+    const oc = orig.colors || [];
+    const cols = r.colors && r.colors.length ? [...r.colors] : oc.length >= 2 ? [oc[1], oc[0], ...oc.slice(2)] : null;
+    const pats = r.patterns && r.patterns.length ? [...r.patterns] : null;
+    const mats = r.materials && r.materials.length ? [...r.materials] : null;
+    if(!cols && !pats && !mats) return orig;   // 沒有資料能分出另一面
+    return { ...orig, colors: cols || oc, patterns: pats || orig.patterns, materials: mats || orig.materials, _side: 'B', _orig: orig };
+  }
+  const sideOfEntry = (e, it) => (e && e.sides && e.sides[it.id] === 'B') ? itemSide(it, 'B') : it;
+  function sideName(it){ const c = ((it && it.colors) || [])[0]; return c ? c.split('/')[0] + (c.split('/')[0].length === 1 ? '色' : '') : (it && it._side === 'B' ? '另一' : '正'); }
+  function sideWearCounts(){
+    const m = {};
+    wearLog.forEach(e => (e.itemIds || []).forEach(id => { const k = (e.sides && e.sides[id]) === 'B' ? 'B' : 'A'; (m[id] = m[id] || { A: 0, B: 0 })[k]++; }));
+    return m;
+  }
+  // 這套裡的雙面單品各穿哪一面：配色分數高的那面；差不多時穿你比較少穿的那面。keepIds 裡的維持原樣（例如經典變化沿用的原紀錄）
+  function bestSides(p, ctx, keepIds){
+    let out = p;
+    CORE_ROLES.forEach(r => {
+      const it = out[r];
+      if(!isReversible(it) || (keepIds && keepIds.has(it.id))) return;
+      const A = itemSide(it, 'A'), B = itemSide(it, 'B');
+      if(A === B) return;
+      const pa = { ...out, [r]: A }, pb = { ...out, [r]: B };
+      const sa = colorLogic(pa).score, sb = colorLogic(pb).score;
+      let useB;
+      if(Math.abs(sa - sb) > 0.005) useB = sb > sa;
+      else{ const w = (ctx && ctx.sideWear && ctx.sideWear[it.id]) || { A: 0, B: 0 }; useB = w.B <= w.A; }   // 一樣多（含都沒穿過）時先穿另一面，穿過之後就會輪流
+      out = useB ? pb : pa;
+    });
+    return out;
   }
   function outfitCoreKey(parts){ return CORE_ROLES.map(r => parts[r]).filter(it => it && !it.virtual).map(it => it.id).sort().join('|'); }
   function feedbackOf(o){ const k = outfitCoreKey(o.parts); return outfitFeedback.find(f => f.core.join('|') === k) || null; }
@@ -7372,7 +7438,7 @@
   function logToParts(e){
     const lm = wearLayerMap(e);
     const parts = {};
-    (e.itemIds || []).map(id => wardrobe.find(w => w.id === id)).filter(Boolean).forEach(it => {
+    (e.itemIds || []).map(id => wardrobe.find(w => w.id === id)).filter(Boolean).map(it => sideOfEntry(e, it)).forEach(it => {
       const l = lm[it.id], sl = slotOf(it);
       const put = (r) => { if(!parts[r]) parts[r] = it; };
       if(l === 'outer') put('outer');
@@ -8032,6 +8098,7 @@
   // skip（選填）：「重搭」時避開前幾批出現過的組合 { cores: Set(核心組合), items: { id: 出現次數 } }，只在這次使用，不寫入評分
   function generateOutfits(state, maxResults, skip){
     const ctx = makeOutfitCtx(state);
+    ctx.sideWear = sideWearCounts();   // 雙面穿：兩面各穿過幾次
     // 飾品、配件不列入自動搭配
     const availAll = ownedItems().filter(it => itemStatus(it) === 'available' && OUTFIT_SLOTS.includes(slotOf(it)));
     const byId = Object.fromEntries(availAll.map(it => [it.id, it]));
@@ -8179,7 +8246,7 @@
       // ---- Step 5：鞋 ----
       const full = [];
       layered.forEach(l => shoesP.forEach(shoe => {
-        const p = { ...l.parts, shoes: shoe };
+        const p = bestSides({ ...l.parts, shoes: shoe }, ctx);   // 雙面單品挑配色比較好的那面
         if(weatherBlock(p, ctx.w, tol)) return;
         const key = ['base', 'mid', 'outer', 'bottom', 'shoes'].map(r => p[r] ? p[r].id : '-').join('|');
         if(comboKeys.has(key)) return;
@@ -8215,7 +8282,7 @@
       ctx.taste.logs.forEach(({ e, parts: L }) => {
         const roles = CORE_ROLES.filter(r => L[r]);
         if(!roles.includes('base') || !roles.includes('bottom') || !roles.includes('shoes')) return;
-        const ok = r => pools[r].includes(L[r]);
+        const ok = r => pools[r].some(x => x.id === L[r].id);   // 用 id 比（雙面穿的另一面是複本）
         const must = roles.filter(r => !ok(r));
         if(must.length > 3) return;
         const swapSets = [];
@@ -8231,6 +8298,7 @@
             const p = {};
             roles.forEach(r => { p[r] = L[r]; });
             S.forEach((r, i) => { p[r] = c[i]; });
+            Object.assign(p, bestSides(p, ctx, new Set(roles.filter(r => !S.includes(r)).map(r => L[r].id))));   // 原紀錄沿用的單品維持那天穿的那面
             if(new Set(Object.values(p).map(it => it.id)).size !== Object.keys(p).length) return;
             if(!(lay(p.base, 'solo') || lay(p.base, 'inner'))) return;
             if(!lay(p.base, 'solo') && !p.mid && !p.outer) return;
@@ -8276,7 +8344,7 @@
             .map(it => ({ it, v: 0.4 * itemAxisFit(it, c.s.st.axis) + 0.3 * shapeSim(cur, it) + 0.3 * itemLike(it, ctx) }))
             .sort((a, b) => b.v - a.v).slice(0, 8);
           for(const { it } of alts){
-            const p = { ...c.parts, [r]: it };
+            const p = bestSides({ ...c.parts, [r]: it }, ctx);
             if(seen.has(coreKey(p)) || !layerOk(p) || !hasLockedLayers(p) || !suitOk(p) || wearLogicCheck(p).status === 'no') continue;
             if(noPairClash(Object.values(p), ctx) || ctx.fb.banned.has(outfitCoreKey(p)) || weatherBlock(p, ctx.w, tol)) continue;
             const sc = scoreOutfit(p, ctx);
@@ -8528,6 +8596,9 @@
       else if(x.role === 'inner') layerMap[x.it.id] = 'inner';
     });
     const e = { itemIds: real.map(x => x.it.id), layerMap };
+    const sides = {};
+    real.forEach(x => { if(x.it._side === 'B') sides[x.it.id] = 'B'; });
+    if(Object.keys(sides).length) e.sides = sides;
     if(o.parts.inner && o.parts.inner.virtual) e.virtualInner = o.parts.inner.colors[0];
     if(o.parts.socks && o.parts.socks.virtual) e.virtualSocks = o.parts.socks.colors[0];
     return e;
@@ -8551,7 +8622,7 @@
       const dot = it.colors && it.colors.length ? colorDotHtml(it.colors[0], 11) : '<span style="display:inline-block;width:11px;height:11px;flex-shrink:0;"></span>';
       return `<div class="otRow flex items-center gap-2 py-1">
         <span class="otRole text-[11px] font-mono shrink-0 opacity-50" style="width:2.6rem;">${outfitRoleLabel(o, x)}</span>${dot}
-        <span class="text-sm min-w-0 flex-1" style="word-break:break-word;">${escapeHtml(it.name)}${heroIds.has(it.id) ? ' <span class="otHero text-[10px] px-1.5 py-0.5 rounded-full align-middle" style="background:rgba(184,92,56,0.12); color:var(--rust);">主角</span>' : ''}${coolTip}</span>
+        <span class="text-sm min-w-0 flex-1" style="word-break:break-word;">${escapeHtml(it.name)}${isReversible(it) ? ` <span class="otSide text-[10px] px-1.5 py-0.5 rounded-full align-middle whitespace-nowrap inline-block" style="background:rgba(15,27,45,0.07); color:rgba(15,27,45,0.65);">穿${escapeHtml(sideName(it))}那面</span>` : ''}${heroIds.has(it.id) ? ' <span class="otHero text-[10px] px-1.5 py-0.5 rounded-full align-middle" style="background:rgba(184,92,56,0.12); color:var(--rust);">主角</span>' : ''}${coolTip}</span>
         <button type="button" class="otLockBtn btn-press shrink-0 text-sm px-1" data-id="${it.id}" aria-label="${locked ? '取消鎖定' : '鎖定這件'}" style="opacity:${locked ? 1 : 0.35};">${locked ? '🔒' : '🔓'}</button>
       </div>`;
     }).join('');
@@ -8665,7 +8736,7 @@
     wrap.querySelectorAll('.otWearBtn').forEach(b => b.addEventListener('click', ()=>{
       const o = outfitResult.outfits[parseInt(b.dataset.i)];
       const fe = outfitFigureEntry(o);
-      openWearLogForm(null, { itemIds: fe.itemIds, layerMap: fe.layerMap, temp: outfitState.temp, tempHigh: outfitState.tempHigh, conditions: outfitWearConditions(outfitState) });
+      openWearLogForm(null, { itemIds: fe.itemIds, layerMap: fe.layerMap, sides: fe.sides, temp: outfitState.temp, tempHigh: outfitState.tempHigh, conditions: outfitWearConditions(outfitState) });
       const vNames = ['inner', 'socks'].filter(r => o.parts[r] && o.parts[r].virtual).map(r => o.parts[r].name);
       if(vNames.length) showToast(`建議的${vNames.join('、')}不在衣櫃裡，沒有帶入紀錄`);
     }));
