@@ -8136,6 +8136,21 @@
     let bases = avail.filter(it => slotIs(it, 'top') && (lay(it, 'solo') || lay(it, 'inner')));
     let mids = avail.filter(it => (slotIs(it, 'top') || slotIs(it, 'outer')) && lay(it, 'mid'));
     let outers = avail.filter(it => (slotIs(it, 'top') || slotIs(it, 'outer')) && lay(it, 'outer'));
+    // 可拆內膽：外殼可以當外層時，連結的內膽一定能當中層（就算層次沒勾「中層」）
+    const shellOf = liner => { const p = suitPartnerOf(liner); return p && isDetachableSet(liner, p) && outers.includes(p) ? p : null; };
+    const linerOf = shell => { const p = suitPartnerOf(shell); return p && isDetachableSet(shell, p) && avail.includes(p) && p !== shell ? p : null; };
+    // 哪一件是外殼：另一件不能當外層 → 這件；都能 → 有勾「中層」的是內膽；再分不出來看品名有沒有「內膽／liner」
+    const isShell = it => {
+      const l = linerOf(it);
+      if(!l || !outers.includes(it)) return false;
+      if(!outers.includes(l)) return true;
+      const lm = lay(l, 'mid'), im = lay(it, 'mid');
+      if(lm !== im) return lm;
+      const ln = /內膽|liner/i.test(l.name), inn = /內膽|liner/i.test(it.name);
+      if(ln !== inn) return ln;
+      return it.id < l.id;
+    };
+    outers.filter(isShell).forEach(sh => { const l = linerOf(sh); if(l && !mids.includes(l)) mids.push(l); });
     let bottoms = avail.filter(it => slotIs(it, 'bottom'));
     let shoes = avail.filter(it => slotIs(it, 'shoes'));
     const missing = [];
@@ -8179,12 +8194,18 @@
         const p = suitPartnerOf(it);
         if(!p || !avail.includes(p) || seen.has(it.id)) return;
         seen.add(it.id); seen.add(p.id);
+        // 外殼＋內膽（兩件都是上身）：內膽當中層、外殼當外層
+        if(isDetachableSet(it, p)){
+          const shell = isShell(it) ? it : isShell(p) ? p : null;
+          if(shell) suitPairs.push({ shell, liner: shell === it ? p : it });
+          return;
+        }
         const bottom = slotIs(it, 'bottom') ? it : slotIs(p, 'bottom') ? p : null;
         const upper = bottom === it ? p : it;
         if(bottom && bottoms.includes(bottom) && [...bases, ...mids, ...outers].includes(upper)) suitPairs.push({ upper, bottom });
       });
       if(!suitPairs.length) conflicts.push('沒有可穿的套裝（兩件都要是可穿狀態、沒在冷卻中，也要符合指定的顏色和單品）');
-      else bottoms = bottoms.filter(b => suitPairs.some(p => p.bottom === b));
+      else if(suitPairs.every(sp => sp.bottom)) bottoms = bottoms.filter(b => suitPairs.some(p => p.bottom === b));   // 只有上下身套裝時才先縮小褲子範圍
     }
     if(conflicts.length || !bases.length || !bottoms.length || !shoes.length) return { outfits: [], missing: [], conflicts, ctx };
 
@@ -8203,17 +8224,21 @@
       seeds.forEach(seed => [...arr].sort((a, b) => seedScore(b, role, seed, ctx) - seedScore(a, role, seed, ctx)).slice(0, perSeed).forEach(it => set.add(it)));
       arr.filter(isHero).sort((a, b) => itemLike(b, ctx) - itemLike(a, ctx)).slice(0, heroN).forEach(it => set.add(it));
       arr.forEach(it => { if(lockedIds.has(it.id)) set.add(it); });
-      suitPairs.forEach(p => { if(arr.includes(p.upper)) set.add(p.upper); if(arr.includes(p.bottom)) set.add(p.bottom); });
+      suitPairs.forEach(p => [p.upper, p.bottom, p.shell, p.liner].forEach(x => { if(x && arr.includes(x)) set.add(x); }));
       if(ctx.suit === 'auto') arr.forEach(it => { const p = suitPartnerOf(it); if(p && avail.includes(p) && set.has(p)) set.add(it); });
       return [...set];
     };
     const basesP = pool(bases, 'base', 4, 3), bottomsP = pool(bottoms, 'bottom', 3, 2), shoesP = pool(shoes, 'shoes', 3, 2);
     const midsP = pool(mids, 'mid', 2, 1), outersP = pool(outers, 'outer', 3, 2);
+    // 外殼進了候選池，它的內膽也放進中層候選（才組得出「外殼＋內膽」）
+    outersP.forEach(o => { const l = linerOf(o); if(l && mids.includes(l) && !midsP.includes(l)) midsP.push(l); });
     const hasLockedLayers = p => lockedLayered.every(it => ['base', 'mid', 'outer'].some(r => p[r] && p[r].id === it.id));
     const suitOk = p => {
       // 不要套裝：只擋上下身成套的；外殼＋內膽（兩件都是上身）不算
       if(ctx.suit === 'no'){ const sp = suitPairIn(p); return !sp || isDetachableSet(sp.a, sp.b); }
-      if(ctx.suit === 'yes') return suitPairs.some(sp => p.bottom === sp.bottom && ['base', 'mid', 'outer'].some(r => p[r] === sp.upper));
+      if(ctx.suit === 'yes') return suitPairs.some(sp => sp.shell
+        ? !!(p.outer && p.mid && p.outer.id === sp.shell.id && p.mid.id === sp.liner.id)
+        : p.bottom === sp.bottom && ['base', 'mid', 'outer'].some(r => p[r] === sp.upper));
       return true;
     };
     const quick = p => { const s = scoreOutfit(p, ctx); return { parts: p, total: s.total }; };
