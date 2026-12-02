@@ -657,7 +657,12 @@
       <!-- 今天的天氣 -->
       <div class="tag-card stitch-edge p-4 mb-3 rise-in">
         <div class="tag-hole"></div>
-        <p class="font-display text-xs tracking-widest mb-3" style="color:var(--rust);">今天的天氣</p>
+        <div class="flex items-center justify-between gap-2 mb-2">
+          <p class="font-display text-xs tracking-widest" style="color:var(--rust);">今天的天氣</p>
+          <!-- 自動抓天氣：Open-Meteo（免金鑰），先用手機定位，失敗就用桃園市林口 -->
+          <button id="otWxFetch" type="button" class="btn-press px-3 mr-7 rounded-full text-xs font-semibold shrink-0" style="min-height:2.5rem; background:var(--thread); color:var(--ink);">📡 抓今日天氣</button>
+        </div>
+        <p id="otWxStatus" class="text-[11px] mb-3 opacity-60 leading-relaxed">按右上角自動填入今天的最低／最高溫和天氣，填完仍可手動修改</p>
         <!-- 早晚最低溫／中午最高溫：同一套分兩個時段檢查（早晚全穿、中午脫掉最外層外套） -->
         <div class="grid grid-cols-2 gap-2 mb-2">
           <div class="text-center">
@@ -8953,7 +8958,7 @@
   let compatStyle = null;
   const outfitSecOpen = new Set();   // 搭配設定裡展開中的區塊（重畫時保留）
   // 版本標記：確認手機上開的是不是最新版（每次改版更新）
-  const APP_VERSION = '2026-12-02 v37（風格相容規則）';
+  const APP_VERSION = '2026-12-02 v38（自動抓天氣）';
   const ACCENT_MODE_INFO = {
     habit: { label: '照我的習慣', desc: '依穿搭紀錄裡有亮色點綴的比例，控制每批出現幾套（預設）' },
     free: { label: '自由搭配', desc: '不限制次數，配色檢查通過就可以用' },
@@ -9104,9 +9109,94 @@
   }
 
   // 風格與顏色的選項會隨自訂新增而變，所以每次進搭配頁都重建一次
+  function renderOutfitFlags(){
+    renderChipPicker('otFlags', toOptions(OUTFIT_FLAGS), outfitState.flags, null, { onChange: () => { saveOutfitState(); paintOutfitTemp(); } });
+  }
+  // ---- 自動抓今日天氣（Open-Meteo，免金鑰）----
+  const WX_DEFAULT_LOC = { lat: 25.0775, lon: 121.3916, name: '桃園市林口' };
+  const WX_RAIN_PROB = 50;    // 降雨機率 ≥ 50% 或 雨量 ≥ 1 mm → 勾「下雨」
+  const WX_WIND_KMH = 30;     // 最大風速 ≥ 30 km/h 或 陣風 ≥ 50 km/h → 勾「風大」
+  const WX_UV = 8;            // 紫外線指數 ≥ 8 → 勾「日曬強」
+  let wxBusy = false;
+  function wxSetStatus(html, tone){
+    const el = document.getElementById('otWxStatus');
+    if(!el) return;
+    el.innerHTML = html;
+    el.style.opacity = tone === 'err' ? '1' : '0.7';
+    el.style.color = tone === 'err' ? 'var(--rust)' : '';
+  }
+  function wxGetPosition(){
+    return new Promise(resolve => {
+      if(!navigator.geolocation) return resolve({ loc: null, why: '這台裝置不支援定位' });
+      let done = false;
+      const finish = v => { if(!done){ done = true; resolve(v); } };
+      setTimeout(() => finish({ loc: null, why: '定位逾時' }), 8000);
+      navigator.geolocation.getCurrentPosition(
+        p => finish({ loc: { lat: p.coords.latitude, lon: p.coords.longitude, name: '目前位置' } }),
+        e => finish({ loc: null, why: e && e.code === 1 ? '沒有定位權限' : '定位失敗' }),
+        { enableHighAccuracy: false, timeout: 7000, maximumAge: 30 * 60 * 1000 });
+    });
+  }
+  async function wxFetchDaily(loc){
+    const url = 'https://api.open-meteo.com/v1/forecast?latitude=' + loc.lat.toFixed(3) + '&longitude=' + loc.lon.toFixed(3)
+      + '&daily=temperature_2m_min,temperature_2m_max,precipitation_probability_max,precipitation_sum,wind_speed_10m_max,wind_gusts_10m_max,uv_index_max'
+      + '&timezone=auto&forecast_days=1';
+    const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const tm = setTimeout(() => ctrl && ctrl.abort(), 10000);
+    try{
+      const res = await fetch(url, ctrl ? { signal: ctrl.signal } : {});
+      if(!res.ok) throw new Error('HTTP ' + res.status);
+      const j = await res.json();
+      const d = j && j.daily;
+      const v = k => d && Array.isArray(d[k]) && typeof d[k][0] === 'number' ? d[k][0] : null;
+      const lo = v('temperature_2m_min'), hi = v('temperature_2m_max');
+      if(lo === null || hi === null) throw new Error('資料不完整');
+      return { lo, hi, prob: v('precipitation_probability_max'), rain: v('precipitation_sum'), wind: v('wind_speed_10m_max'), gust: v('wind_gusts_10m_max'), uv: v('uv_index_max') };
+    }finally{ clearTimeout(tm); }
+  }
+  async function fetchTodayWeather(){
+    if(wxBusy) return;
+    wxBusy = true;
+    const btn = document.getElementById('otWxFetch');
+    if(btn){ btn.disabled = true; btn.style.opacity = '0.6'; btn.textContent = '抓取中…'; }
+    try{
+      wxSetStatus('定位中…');
+      const pos = await wxGetPosition();
+      const loc = pos.loc || WX_DEFAULT_LOC;
+      const note = pos.loc ? '' : `（${pos.why}，改用${WX_DEFAULT_LOC.name}）`;
+      wxSetStatus(`抓取${loc.name}的天氣中…`);
+      const d = await wxFetchDaily(loc);
+      const lo = Math.round(d.lo), hi = Math.max(lo, Math.round(d.hi));
+      setOutfitTemp(lo);
+      setOutfitTempHigh(hi);
+      const rainy = (d.prob !== null && d.prob >= WX_RAIN_PROB) || (d.rain !== null && d.rain >= 1);
+      const windy = (d.wind !== null && d.wind >= WX_WIND_KMH) || (d.gust !== null && d.gust >= 50);
+      const sunny = d.uv !== null && d.uv >= WX_UV;
+      // 只動這三個天氣標籤，用陣列原地更新（選項元件拿的是同一個陣列）
+      const want = { '下雨': rainy, '風大': windy, '日曬強': sunny };
+      const keep = outfitState.flags.filter(f => !(f in want));
+      outfitState.flags.length = 0;
+      keep.concat(OUTFIT_FLAGS.filter(f => want[f])).forEach(f => outfitState.flags.push(f));
+      saveOutfitState();
+      renderOutfitFlags();
+      paintOutfitTemp();
+      const now = new Date();
+      const hm = String(now.getHours()).padStart(2, '0') + ':' + String(now.getMinutes()).padStart(2, '0');
+      const bits = [`${lo}–${hi}°C`];
+      if(d.prob !== null) bits.push(`降雨機率 ${Math.round(d.prob)}%`);
+      if(d.wind !== null) bits.push(`風速 ${Math.round(d.wind)} km/h`);
+      if(d.uv !== null) bits.push(`紫外線 ${Math.round(d.uv)}`);
+      const on = OUTFIT_FLAGS.filter(f => want[f]);
+      wxSetStatus(`✓ ${escapeHtml(loc.name)}今天 ${bits.join('，')}${on.length ? `，已勾「${on.join('、')}」` : ''}${escapeHtml(note)}。${hm} 更新，可再手動調整${outfitResult ? '；按「幫我搭」用新天氣重搭' : ''}`);
+    }catch(err){
+      wxSetStatus('抓不到天氣（網路或天氣服務異常），請手動輸入溫度；稍後可再按一次', 'err');
+    }finally{
+      wxBusy = false;
+      if(btn){ btn.disabled = false; btn.style.opacity = ''; btn.textContent = '📡 抓今日天氣'; }
+    }
+  }
   function buildOutfitChips(){
-    const persist = () => { saveOutfitState(); paintOutfitTemp(); };
-    renderChipPicker('otFlags', toOptions(OUTFIT_FLAGS), outfitState.flags, null, { onChange: persist });
+    renderOutfitFlags();
     renderChipPicker('otStyles', styleOptions, outfitState.styles, null, { onChange: saveOutfitState });
     renderChipPicker('otColorTop', colorOptions, outfitState.colorTop, null, { onChange: saveOutfitState });
     renderChipPicker('otColorBottom', colorOptions, outfitState.colorBottom, null, { onChange: saveOutfitState });
@@ -9141,6 +9231,7 @@
       runOutfit();
       document.getElementById('otResults').scrollIntoView({ behavior: 'smooth', block: 'start' });
     });
+    document.getElementById('otWxFetch').addEventListener('click', fetchTodayWeather);
     document.getElementById('otMore').addEventListener('click', ()=>{ outfitPage++; renderOutfitResults(); });
     document.getElementById('otReroll').addEventListener('click', ()=>{
       runOutfit(true);
