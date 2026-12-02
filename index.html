@@ -662,10 +662,11 @@
 
       <!-- 靈感分頁 -->
       <div id="otInspPane" class="hidden">
+        <div id="inspResult" class="hidden mb-5"></div>
         <button id="inspAddBtn" type="button" class="btn-press w-full py-3.5 rounded-lg font-display tracking-wide text-base mb-3" style="background:var(--thread); color:var(--ink);">＋ 新增靈感</button>
         <div id="inspFilters" class="flex gap-1.5 mb-3 overflow-x-auto pb-1" style="-webkit-overflow-scrolling:touch;"></div>
         <div id="inspList" class="space-y-3"></div>
-        <p class="text-[11px] mt-4 leading-relaxed text-center" style="color:rgba(244,239,227,0.45);">靈感只存拆解後的資料，不存照片；用衣櫃單品還原靈感會在下一階段加入</p>
+        <p class="text-[11px] mt-4 leading-relaxed text-center" style="color:rgba(244,239,227,0.45);">靈感只存拆解後的資料，不存照片。點開一筆靈感，按「用衣櫃還原」就會從衣櫃找最接近的組合</p>
       </div>
 
       <div id="otAutoPane">
@@ -6133,6 +6134,7 @@
         </div>
         ${wearFeelLine(e)}
         ${wearStyleLine(e)}
+        ${e.inspId ? (() => { const ins = inspirations.find(i => i.id === e.inspId); return ins ? `<p class="text-[11px] mt-1 opacity-70">💡 來自靈感：${escapeHtml(ins.name)}</p>` : ''; })() : ''}
         <div class="flex gap-3 mt-2 pt-2" style="border-top:1px dashed rgba(15,27,45,0.15);">
           <div class="shrink-0 rounded-lg flex items-center justify-center" style="background:rgba(15,27,45,0.04);width:5.5rem;padding:6px 0;">${wearFigureSvg(e, 80, 144)}</div>
           <div class="min-w-0 flex-1">${wearOutfitRowsHtml(e.itemIds || [], e)}</div>
@@ -6409,6 +6411,8 @@
         const sd = {};
         [...ids].forEach(id => { const it = wardrobe.find(w => w.id === id); if(sides[id] === 'B' && isReversible(it)) sd[id] = 'B'; });
         if(Object.keys(sd).length) obj.sides = sd; else delete obj.sides;
+        // 從靈感還原按「就穿這套」：記下來源靈感（選填；編輯舊紀錄時保留原本的值）
+        if(!existing && prefill && prefill.inspId) obj.inspId = prefill.inspId;
         return obj;
       };
       if(existing){
@@ -6418,6 +6422,11 @@
         wearLog.push(applyOptional({ id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), ...data, createdAt: new Date().toISOString() }));
       }
       saveWearLog(wearLog);
+      // 靈感：記錄「實際穿過」的次數與最後日期（第三階段分析用）
+      if(!existing && prefill && prefill.inspId){
+        const insp = inspirations.find(i => i.id === prefill.inspId);
+        if(insp){ insp.tried.count++; insp.tried.last = date; saveInspirations(); renderInspList(); }
+      }
       wearCalSel = date; wearCalMonth = date.slice(0, 7);   // 日曆跳到剛記錄的那一天
       renderWearLogView();
       renderWardrobe();
@@ -8980,7 +8989,7 @@
   let compatStyle = null;
   const outfitSecOpen = new Set();   // 搭配設定裡展開中的區塊（重畫時保留）
   // 版本標記：確認手機上開的是不是最新版（每次改版更新）
-  const APP_VERSION = '2026-12-02 v39（靈感資料管理）';
+  const APP_VERSION = '2026-12-02 v40（靈感還原）';
   const ACCENT_MODE_INFO = {
     habit: { label: '照我的習慣', desc: '依穿搭紀錄裡有亮色點綴的比例，控制每批出現幾套（預設）' },
     free: { label: '自由搭配', desc: '不限制次數，配色檢查通過就可以用' },
@@ -9505,7 +9514,7 @@
         <div class="flex items-start gap-2">
           <button type="button" class="inspOpen text-left flex-1 min-w-0" data-id="${escapeHtml(x.id)}" style="background:none;border:none;padding:0;color:inherit;">
             <p class="font-display text-sm leading-snug" style="word-break:break-word;">${escapeHtml(x.name)}</p>
-            <p class="text-[11px] opacity-60 mt-0.5">${escapeHtml(inspScopeLabel(x.scope))}・${escapeHtml((x.createdAt || '').slice(0, 10))}${x.source === 'photo' ? '・照片' : '・文字'}</p>
+            <p class="text-[11px] opacity-60 mt-0.5">${escapeHtml(inspScopeLabel(x.scope))}・${escapeHtml((x.createdAt || '').slice(0, 10))}${x.source === 'photo' ? '・照片' : '・文字'}${x.tried.count ? `・穿過 ${x.tried.count} 次` : ''}</p>
           </button>
           <button type="button" class="inspFav btn-press w-11 h-11 rounded-full text-lg shrink-0" data-id="${escapeHtml(x.id)}" aria-label="收藏" style="background:rgba(15,27,45,0.06); color:${x.fav === 'none' ? 'rgba(15,27,45,0.45)' : 'var(--rust)'};">${favIcon}</button>
         </div>
@@ -9587,7 +9596,8 @@
       <p class="text-[11px] font-semibold mt-3 mb-1 opacity-70">層次</p>
       ${x.layering.length ? x.layering.map(l => row(INSP_ROLE_LABEL[l.role], escapeHtml(l.how || '—'))).join('') : row('穿法', unk)}
       ${x.note ? `<p class="text-[11px] font-semibold mt-3 mb-1 opacity-70">備註</p><p class="text-xs leading-relaxed mb-1" style="word-break:break-word;">${escapeHtml(x.note)}</p>` : ''}
-      <div class="grid grid-cols-2 gap-2 mt-5">
+      <button id="inspViewRestore" type="button" class="btn-press w-full mt-5 py-3.5 rounded-lg font-display tracking-wide text-base" style="background:var(--ink); color:var(--paper);">👗 用衣櫃還原</button>
+      <div class="grid grid-cols-2 gap-2 mt-2">
         <button id="inspViewEdit" type="button" class="btn-press py-3 rounded-lg font-display text-sm" style="background:var(--thread); color:var(--ink);">編輯</button>
         <button id="inspViewFav" type="button" class="btn-press py-3 rounded-lg font-display text-sm" style="background:rgba(15,27,45,0.08); color:var(--ink);">${x.fav === 'none' ? '☆ 收藏' : x.fav === 'fav' ? '★ 設為最愛' : '♥ 取消收藏'}</button>
         <button id="inspViewDel" type="button" class="btn-press py-3 rounded-lg font-display text-sm" style="background:rgba(176,74,47,0.12); color:var(--rust);">刪除</button>
@@ -9595,12 +9605,14 @@
       </div>`;
     detailModal.classList.remove('hidden');
     document.getElementById('inspViewClose').addEventListener('click', closeDetail);
+    document.getElementById('inspViewRestore').addEventListener('click', () => { closeDetail(); runInspRestore(x.id); });
     document.getElementById('inspViewEdit').addEventListener('click', () => openInspEditor(x, { mode: 'edit' }));
     document.getElementById('inspViewFav').addEventListener('click', () => { cycleInspFav(x.id); openInspView(x.id); });
     document.getElementById('inspViewDel').addEventListener('click', () => {
       if(!confirm(`要刪除「${x.name}」這筆靈感嗎？刪除後無法復原。`)) return;
       inspirations = inspirations.filter(i => i.id !== x.id);
       saveInspirations();
+      if(inspRestore && inspRestore.insp.id === x.id){ inspRestore = null; renderInspRestore(); }
       closeDetail();
       renderInspList();
       showToast('已刪除');
@@ -9804,6 +9816,539 @@
       });
     }
     render();
+  }
+
+  // =====================================================================
+  // ---- 靈感還原（第二階段）：用衣櫃單品盡量還原選定的靈感 ----
+  // 和一般自動穿搭分開的候選生成與評分；只「呼叫」既有的檢查（穿法、天氣、不搭、配色資訊、版型份量），不改它們。
+  // 還原分數 = 單品匹配 40% ＋ 整套匹配 60%
+  // =====================================================================
+  const INSP_ITEM_W = { type: 0.30, color: 0.25, fit: 0.15, len: 0.10, mat: 0.10, style: 0.10 };
+  const INSP_OUTFIT_W = { palette: 0.30, proportion: 0.25, volume: 0.15, style: 0.15, layering: 0.15 };
+  const INSP_MATCH_OK = 0.8, INSP_MATCH_SUB = 0.55;   // 部位：≥0.8 符合、0.55–0.8 替代、<0.55 無法還原
+  const INSP_UPPER = ['outer', 'mid', 'base', 'inner'];
+  const INSP_ESSENTIAL = ['base', 'bottom', 'shoes'];
+  let inspRestore = null;   // 目前的還原結果（只存在這次瀏覽，不寫進一般搭配的狀態）
+  let inspRestoreWeather = true;
+
+  // 衣櫃裡可以放在某個靈感部位的單品
+  function inspPoolFor(role, avail){
+    const lay = (it, l) => layersOf(it).includes(l);
+    const sl = it => slotOf(it);
+    if(role === 'outer') return avail.filter(it => (sl(it) === 'top' || sl(it) === 'outer') && lay(it, 'outer'));
+    if(role === 'mid') return avail.filter(it => (sl(it) === 'top' || sl(it) === 'outer') && lay(it, 'mid'));
+    if(role === 'base') return avail.filter(it => sl(it) === 'top' && (lay(it, 'solo') || lay(it, 'inner')));
+    if(role === 'inner') return avail.filter(it => (sl(it) === 'top' && lay(it, 'inner')) || sl(it) === 'base');
+    return avail.filter(it => sl(it) === role);
+  }
+  // 部位找不到時，可以借用的其他部位（例如外層找不到，可以用能當中層的襯衫外套）
+  const INSP_ALT_ROLES = { outer: ['mid'], mid: ['outer', 'base'], base: ['mid', 'inner'], inner: ['base'], bottom: [], shoes: [], hat: [], bag: [], socks: [] };
+
+  // 兩個顏色有多像（0–1）：同名 1；都是無彩色看明度；有彩色看色相＋明度
+  function inspColorSim(a, b){
+    if(!a || !b) return 0.5;
+    if(a === b) return 1;
+    const x = colorInfo(a), y = colorInfo(b);
+    if(!x || !y) return 0.3;
+    const dl = Math.abs(x.l - y.l);
+    if(!x.hueful && !y.hueful) return clamp01(1 - dl * 1.6);
+    if(x.hueful !== y.hueful) return clamp01(0.45 - dl * 0.6 - Math.abs(x.chroma - y.chroma));
+    return clamp01(1 - hueGap(x.h, y.h) / 90 * 0.7 - dl * 0.8);
+  }
+  const inspCn = c => (c || '').split('/')[0];
+  const inspConfW = c => c === 'unknown' ? 0 : c === 'low' ? 0.5 : 1;
+
+  // ---- 第一層：單品匹配 ----
+  function inspItemMatch(it, tp, insp){
+    const comp = {}, w = {}, diffs = [], lacks = [];
+    const c = tp.conf || {};
+    // 類型（類別＋服裝類型；同部位不同類型給部分分數）
+    if((tp.category || tp.garmentType.length) && inspConfW(c.category)){
+      const cats = categoriesOf(it), gts = INSP_UPPER.includes(tp.role) ? garmentTypesOf(it) : [];   // 服裝類型只有上身有
+      const bits = [];
+      if(tp.category) bits.push(cats.includes(tp.category) ? 1 : 0.35);
+      if(tp.garmentType.length && gts.length) bits.push(gts[0] === tp.garmentType[0] ? 1 : gts.includes(tp.garmentType[0]) ? 0.8 : 0.35);
+      const v = bits.length ? bits.reduce((s, x) => s + x, 0) / bits.length : 0.5;
+      if(bits.length){ comp.type = v; w.type = INSP_ITEM_W.type * inspConfW(c.category); }
+      if(bits.length && v < 0.8) diffs.push(`類型不同（${gts[0] || cats[0] || '其他'}代替${tp.garmentType[0] || tp.category}）`);
+    }
+    // 顏色（主色為主，第二色有出現再加一點）
+    if(tp.colors.length && inspConfW(c.colors)){
+      const ic = it.colors || [];
+      if(!ic.length){ comp.color = 0.4; lacks.push('顏色'); }
+      else{
+        let v = inspColorSim(ic[0], tp.colors[0]) * 0.85;
+        if(tp.colors[1]) v += (ic.some(x => inspColorSim(x, tp.colors[1]) >= 0.8) ? 0.15 : 0);
+        else v += ic.length === 1 || !(colorInfo(ic[1]) || {}).hueful ? 0.15 : 0.05;
+        comp.color = clamp01(v);
+        if(comp.color < 0.8) diffs.push(ic[0] === tp.colors[0] ? '配色不完全一樣' : `顏色${comp.color >= 0.6 ? '相近' : '不同'}（${inspCn(ic[0])}／靈感是${inspCn(tp.colors[0])}）`);
+      }
+      w.color = INSP_ITEM_W.color * inspConfW(c.colors);
+    }
+    // 版型（寬鬆程度＋輪廓；鞋子看鞋型份量）
+    const fitBits = [];
+    if(tp.role === 'shoes'){
+      const tv = tp.shoeVolume || (insp.proportion && insp.proportion.shoeVolume);
+      if(tv){
+        if(it.shoeVolume) fitBits.push([1 - Math.abs(SHOE_VOL[it.shoeVolume] - SHOE_VOL[tv]) * 0.5, 1]);
+        else { fitBits.push([0.5, 1]); lacks.push('鞋型份量'); }
+        if(it.shoeVolume && it.shoeVolume !== tv) diffs.push(`鞋型${it.shoeVolume}（靈感是${tv}）`);
+      }
+    }else{
+      if(tp.fit && inspConfW(c.fit)){
+        if(it.fit && FIT_VOL[it.fit] !== undefined){
+          const d = Math.abs(FIT_VOL[it.fit] - FIT_VOL[tp.fit]);
+          fitBits.push([d === 0 ? 1 : d === 1 ? 0.55 : d === 2 ? 0.15 : 0, inspConfW(c.fit)]);
+          if(d) diffs.push(`版型${FIT_VOL[it.fit] < FIT_VOL[tp.fit] ? '較窄' : '較寬'}（${it.fit}／靈感是${tp.fit}）`);
+        }else{ fitBits.push([0.5, inspConfW(c.fit)]); lacks.push('版型'); }
+      }
+      if(tp.silhouette && inspConfW(c.silhouette)){
+        const sils = [it.silhouette, it.silhouette2].filter(Boolean);
+        if(sils.length){
+          fitBits.push([sils[0] === tp.silhouette ? 1 : sils.includes(tp.silhouette) ? 0.8 : 0.35, inspConfW(c.silhouette)]);
+          if(!sils.includes(tp.silhouette)) diffs.push(`輪廓${sils[0]}（靈感是${tp.silhouette}）`);
+        }else{ fitBits.push([0.5, inspConfW(c.silhouette)]); if(!lacks.includes('版型')) lacks.push('輪廓'); }
+      }
+    }
+    if(fitBits.length){
+      const ws = fitBits.reduce((s, x) => s + x[1], 0);
+      comp.fit = fitBits.reduce((s, x) => s + x[0] * x[1], 0) / ws;
+      w.fit = INSP_ITEM_W.fit * Math.min(1, ws / fitBits.length);
+    }
+    // 長度
+    if(tp.garmentLen && inspConfW(c.garmentLen)){
+      const L = { '短版': 0, '一般': 1, '長版': 2 };
+      if(it.garmentLen && L[it.garmentLen] !== undefined){
+        const d = Math.abs(L[it.garmentLen] - L[tp.garmentLen]);
+        comp.len = d === 0 ? 1 : d === 1 ? 0.5 : 0;
+        if(d) diffs.push(`長度${it.garmentLen}（靈感是${tp.garmentLen}）`);
+      }else{ comp.len = tp.garmentLen === '一般' ? 0.65 : 0.4; lacks.push('長度'); }
+      w.len = INSP_ITEM_W.len * inspConfW(c.garmentLen);
+    }
+    // 材質（靈感有標才算）
+    if(tp.materials.length && inspConfW(c.materials)){
+      const im = it.materials || [];
+      comp.mat = !im.length ? 0.5 : im.some(m => tp.materials.includes(m)) ? 1 : 0.3;
+      if(im.length && comp.mat < 1) diffs.push(`材質不同（${im[0]}）`);
+      w.mat = INSP_ITEM_W.mat * inspConfW(c.materials);
+    }
+    // 風格：單品自己的風格（有順位）對靈感的主／次風格
+    const tStyles = tp.styles.length ? tp.styles : [insp.style.main, insp.style.second].filter(Boolean);
+    if(tStyles.length && (it.styles || []).length && (tp.styles.length || inspConfW(insp.style.conf))){
+      const pc = pairStyleCompat(it, { styles: tStyles });
+      if(pc){ comp.style = pc.value; w.style = INSP_ITEM_W.style * (tp.styles.length ? 1 : inspConfW(insp.style.conf)); if(pc.value < 0.55) diffs.push('風格差比較多'); }
+    }
+    const ws = Object.values(w).reduce((s, x) => s + x, 0);
+    const score = ws ? Object.keys(w).reduce((s, k) => s + comp[k] * w[k], 0) / ws : 0.5;
+    return { score, comp, diffs, lacks, basis: ws };
+  }
+
+  // ---- 第二層：整套匹配 ----
+  function inspOutfitColors(parts){
+    const areas = {};
+    let total = 0;
+    Object.keys(COLOR_AREA).forEach(role => {
+      const it = parts[role];
+      if(!it || !(it.colors || []).length) return;
+      let a = COLOR_AREA[role];
+      if((role === 'base' || role === 'mid') && parts.outer) a *= 0.5;
+      areas[it.colors[0]] = (areas[it.colors[0]] || 0) + a; total += a;
+    });
+    return { list: Object.entries(areas).sort((a, b) => b[1] - a[1]), total };
+  }
+  const inspLight = it => { const ci = it && (it.colors || [])[0] ? colorInfo(it.colors[0]) : null; return ci ? ci.l : null; };
+  function inspOutfitMatch(parts, insp, targets){
+    const comp = {}, w = {}, notes = [];
+    const pa = insp.palette, pr = insp.proportion;
+    // 配色關係
+    if(inspConfW(pa.conf) && (pa.main || pa.lightness || pa.chroma || pa.accent.length)){
+      const bits = [];
+      const oc = inspOutfitColors(parts);
+      if(pa.main && oc.list.length){
+        const top2 = oc.list.slice(0, 2).map(x => x[0]);
+        const v = Math.max(inspColorSim(top2[0], pa.main), top2[1] ? inspColorSim(top2[1], pa.main) * 0.85 : 0);
+        bits.push([v, 1.2]);
+        if(v < 0.7) notes.push(`主色是${inspCn(oc.list[0][0])}，靈感是${inspCn(pa.main)}`);
+      }
+      if(pa.lightness){
+        const up = parts.outer || parts.mid || parts.base, lo = parts.bottom;
+        const ul = inspLight(up), ll = inspLight(lo);
+        if(ul !== null && ll !== null){
+          const got = ul >= 0.62 && ll >= 0.62 ? '全身淺色' : ul <= 0.35 && ll <= 0.35 ? '全身深色' : ul - ll > 0.18 ? '上淺下深' : ll - ul > 0.18 ? '上深下淺' : '深淺交錯';
+          bits.push([got === pa.lightness ? 1 : 0.3, 1]);
+          if(got !== pa.lightness) notes.push(`明暗是${got}，靈感是${pa.lightness}`);
+        }
+      }
+      if(pa.chroma){
+        const cs = oc.list.map(([c, a]) => { const ci = colorInfo(c); return ci ? ci.chroma * a : 0; });
+        const avg = oc.total ? cs.reduce((s, x) => s + x, 0) / oc.total : 0;
+        const got = avg < 0.12 ? '低' : avg < 0.3 ? '中' : '高';
+        const d = Math.abs(INSP_CHROMA.indexOf(got) - INSP_CHROMA.indexOf(pa.chroma));
+        bits.push([d === 0 ? 1 : d === 1 ? 0.5 : 0, 0.8]);
+        if(d) notes.push(`彩度${got}，靈感是${pa.chroma}`);
+      }
+      if(pa.accent.length){
+        const has = Object.values(parts).some(it => it && (it.colors || []).some(c => inspColorSim(c, pa.accent[0]) >= 0.75));
+        bits.push([has ? 1 : 0.1, 1]);
+        if(!has) notes.push(`少了${inspCn(pa.accent[0])}的點綴`);
+      }
+      if(bits.length){ const ws = bits.reduce((s, x) => s + x[1], 0); comp.palette = bits.reduce((s, x) => s + x[0] * x[1], 0) / ws; w.palette = INSP_OUTFIT_W.palette * inspConfW(pa.conf); }
+    }
+    // 上下身比例（衣長與褲長、上下寬窄、鞋子份量）
+    const up = parts.outer || parts.mid || parts.base;
+    if(inspConfW(pr.conf) && (pr.ratio || pr.topVsBottom || pr.shoeVolume)){
+      const bits = [];
+      if(pr.ratio && up){
+        const lu = up.garmentLen, lb = parts.bottom && parts.bottom.garmentLen;
+        if(lu || lb){
+          const got = lu === '短版' || (lu !== '長版' && lb === '長版' && parts.bottom && hemWidth(parts.bottom) >= 1.9) ? '上短下長' : lu === '長版' ? '上長下短' : '上下均分';
+          bits.push([got === pr.ratio ? 1 : 0.35, 1]);
+          if(got !== pr.ratio) notes.push(`比例是${got}，靈感是${pr.ratio}`);
+        }else bits.push([0.5, 1]);
+      }
+      if(pr.topVsBottom && up && parts.bottom){
+        const uv = upperVolume(up), lv = lowerVolume(parts.bottom);
+        if(uv !== null && lv !== null){
+          const got = (uv >= 2 ? '上寬' : '上窄') + (lv >= 2 ? '下寬' : '下窄');
+          const want = { '上寬下窄': '上寬下窄', '上窄下寬': '上窄下寬', '上下皆寬': '上寬下寬', '上下皆窄': '上窄下窄' }[pr.topVsBottom];
+          const v = got === want ? 1 : (got[1] === want[1] || got[3] === want[3]) ? 0.5 : 0.1;
+          bits.push([v, 1]);
+          if(v < 1) notes.push(`上下寬窄是${got.replace('上寬下寬', '上下皆寬').replace('上窄下窄', '上下皆窄')}，靈感是${pr.topVsBottom}`);
+        }else bits.push([0.5, 1]);
+      }
+      if(pr.shoeVolume && parts.shoes){
+        bits.push([parts.shoes.shoeVolume ? 1 - Math.abs(SHOE_VOL[parts.shoes.shoeVolume] - SHOE_VOL[pr.shoeVolume]) * 0.5 : 0.5, 0.8]);
+      }
+      if(bits.length){ const ws = bits.reduce((s, x) => s + x[1], 0); comp.proportion = bits.reduce((s, x) => s + x[0] * x[1], 0) / ws; w.proportion = INSP_OUTFIT_W.proportion * inspConfW(pr.conf); }
+    }
+    // 整體視覺份量：上身、下身、鞋的份量分布跟靈感像不像
+    {
+      const bits = [];
+      const tUp = targets.find(t => ['outer', 'mid', 'base'].includes(t.role) && t.fit && t.conf.fit !== 'unknown');
+      const tLo = targets.find(t => t.role === 'bottom' && t.fit && t.conf.fit !== 'unknown');
+      const tSh = targets.find(t => t.role === 'shoes' && t.shoeVolume) || (pr.shoeVolume ? { shoeVolume: pr.shoeVolume } : null);
+      if(tUp && up){ const v = upperVolume(up); bits.push(v === null ? 0.5 : clamp01(1 - Math.abs(v - FIT_VOL[tUp.fit]) / 2.5)); }
+      if(tLo && parts.bottom){ const v = lowerVolume(parts.bottom); bits.push(v === null ? 0.5 : clamp01(1 - Math.abs(v - FIT_VOL[tLo.fit]) / 2.5)); }
+      if(tSh && parts.shoes){ bits.push(parts.shoes.shoeVolume ? 1 - Math.abs(SHOE_VOL[parts.shoes.shoeVolume] - SHOE_VOL[tSh.shoeVolume]) * 0.5 : 0.5); }
+      if(bits.length >= 2){ comp.volume = bits.reduce((s, x) => s + x, 0) / bits.length; w.volume = INSP_OUTFIT_W.volume; if(comp.volume < 0.6) notes.push('整體份量分布跟靈感不同'); }
+    }
+    // 風格一致性：整套的主風格對靈感的主／次風格
+    if(insp.style.main && inspConfW(insp.style.conf)){
+      const ax = styleAxis(parts, null);
+      if(ax.main){
+        let v = ax.main === insp.style.main ? 1 : Math.max(styleCompatValue(ax.main, insp.style.main) * 0.85, insp.style.second && ax.main === insp.style.second ? 0.8 : 0);
+        if(insp.style.second && ax.second && (ax.second === insp.style.second || ax.second === insp.style.main)) v = Math.min(1, v + 0.1);
+        comp.style = v; w.style = INSP_OUTFIT_W.style * inspConfW(insp.style.conf);
+        if(v < 0.8) notes.push(`整套風格偏${ax.main}，靈感是${insp.style.main}`);
+      }
+    }
+    // 層次與穿法：上身層數、穿著順序合不合理、特殊穿法做不做得到
+    {
+      const tRoles = new Set(targets.filter(t => INSP_UPPER.includes(t.role)).map(t => t.role));
+      const gRoles = new Set(INSP_UPPER.filter(r => parts[r]));
+      if(tRoles.size){
+        const inter = [...tRoles].filter(r => gRoles.has(r)).length;
+        const uni = new Set([...tRoles, ...gRoles]).size;
+        let v = 0.6 * (inter / uni);
+        const wl = wearLogicCheck(parts);
+        v += wl.status === 'ok' ? 0.25 : wl.status === 'special' ? 0.1 : 0;
+        let howOk = 1, howN = 0;
+        insp.layering.forEach(l => {
+          howN++;
+          if(!parts[l.role]){ howOk -= 1; return; }
+          if(l.how === '下擺露出' && l.role === 'inner'){
+            const b = parts.base;
+            const okLen = parts.inner.garmentLen === '長版' || (b && b.garmentLen === '短版') || (b && parts.inner.garmentLen && b.garmentLen && parts.inner.garmentLen !== '短版' && b.garmentLen !== '長版');
+            if(!okLen){ howOk -= 0.4; notes.push('內搭要比外面那件長，下擺才露得出來'); }
+          }
+          if(l.how === '敞開' && !['外套', '開襟衫', '襯衫'].some(t => garmentTypesOf(parts[l.role]).includes(t)) && !hasFn(parts[l.role], ['拉鍊']) && !(parts[l.role].features || []).some(f => /拉鍊|扣/.test(f))){ howOk -= 0.5; notes.push('這件不容易敞開穿'); }
+        });
+        v += 0.15 * (howN ? clamp01(howOk / howN + (howN - 1) / howN * 0) : 1);
+        comp.layering = clamp01(v); w.layering = INSP_OUTFIT_W.layering;
+        if(inter < tRoles.size) notes.push(`少了${[...tRoles].filter(r => !gRoles.has(r)).map(r => INSP_ROLE_LABEL[r]).join('、')}這一層`);
+      }
+    }
+    const ws = Object.values(w).reduce((s, x) => s + x, 0);
+    const score = ws ? Object.keys(w).reduce((s, k) => s + comp[k] * w[k], 0) / ws : 0.5;
+    return { score, comp, notes, basis: ws };
+  }
+
+  // 靈感要還原的部位：依範圍挑；配色／比例這類沒有部位的局部靈感，補上上身＋下身＋鞋當作載體（不算必要部位）
+  function inspTargets(insp){
+    let t = insp.parts.filter(p => !insp.outOfFrame.includes(p.role)).map(p => ({ ...p, auto: false }));
+    // 只有內搭沒有上身：內搭就是最裡面那件，用上身的候選找
+    if(t.some(p => p.role === 'inner') && !t.some(p => p.role === 'base') && !t.some(p => p.role === 'mid')) t = t.map(p => p.role === 'inner' ? { ...p, role: 'base' } : p);
+    if(insp.scope === 'topBottom') t = t.filter(p => INSP_UPPER.includes(p.role) || p.role === 'bottom');
+    const blank = role => ({ ...normalizeInspiration({ parts: [{ role }] }).parts[0], auto: true });
+    if(['color', 'proportion', 'layering'].includes(insp.scope) || !t.length){
+      INSP_ESSENTIAL.forEach(r => {
+        if(t.some(p => p.role === r) || insp.outOfFrame.includes(r)) return;
+        if(r === 'base' && t.some(p => p.role === 'mid' || p.role === 'outer') && insp.scope === 'layering') return;
+        t.push(blank(r));
+      });
+    }
+    const order = ['outer', 'mid', 'base', 'inner', 'bottom', 'shoes', 'hat', 'bag', 'socks'];
+    t.sort((a, b) => order.indexOf(a.role) - order.indexOf(b.role));
+    // 必要部位：標成主角的；整套看上身／下身／鞋；上下身組合看上身與下身；單品搭配方式沒標主角就全部；層次穿法看有寫穿法的部位
+    const keyed = t.some(p => p.key && !p.auto);
+    t.forEach(p => {
+      if(p.auto){ p.required = false; return; }
+      p.required = p.key
+        || (insp.scope === 'full' && INSP_ESSENTIAL.includes(p.role))
+        || (insp.scope === 'topBottom')
+        || (insp.scope === 'item' && !keyed)
+        || (insp.scope === 'layering' && insp.layering.some(l => l.role === p.role));
+    });
+    return t;
+  }
+
+  function inspLabelOf(score){ return score >= INSP_MATCH_OK ? 'ok' : score >= INSP_MATCH_SUB ? 'sub' : 'none'; }
+  const INSP_LABEL_TEXT = { ok: '符合', sub: '替代', none: '無法還原' };
+
+  function restoreInspiration(insp, opt){
+    const useWeather = !opt || opt.weather !== false;
+    const ctx = makeOutfitCtx(outfitState);
+    const avail = ownedItems().filter(it => itemStatus(it) === 'available' && OUTFIT_SLOTS.includes(slotOf(it)));
+    const targets = inspTargets(insp);
+    // 每個部位挑最像的前 6 件（雙面單品兩面都試）
+    const cand = {};
+    targets.forEach(tp => {
+      const list = [];
+      inspPoolFor(tp.role, avail).forEach(it => {
+        const sides = isReversible(it) ? [it, itemSide(it, 'B')] : [it];
+        sides.forEach(s => {
+          const m = inspItemMatch(s, tp, insp);
+          // 補上的載體部位（配色／比例靈感）沒有單品資訊：改用「顏色像不像靈感的主色、輔色」排候選
+          if(tp.auto){
+            const pal = [insp.palette.main, ...insp.palette.secondary].filter(Boolean);
+            const c0 = (s.colors || [])[0];
+            m.rank = pal.length && c0 ? Math.max(...pal.map(pc => inspColorSim(c0, pc))) : 0.5;
+          }else m.rank = m.score;
+          list.push({ it: s, m });
+        });
+      });
+      list.sort((a, b) => b.m.rank - a.m.rank);
+      const seen = new Set();
+      cand[tp.role] = list.filter(x => { if(seen.has(x.it.id)) return false; seen.add(x.it.id); return true; }).slice(0, tp.auto ? 8 : 6);
+    });
+    // 逐部位組合（保留前 80 個部分組合），最後算整套分數
+    let beams = [{ parts: {}, ms: {}, sum: 0 }];
+    const coreTargets = targets.filter(t => !['hat', 'bag', 'socks'].includes(t.role));
+    coreTargets.forEach(tp => {
+      const next = [];
+      const opts = cand[tp.role];
+      beams.forEach(b => {
+        if(!opts.length){ next.push(b); return; }
+        opts.forEach(x => {
+          if(Object.values(b.parts).some(it => it.id === x.it.id)) return;
+          const parts = { ...b.parts, [tp.role]: x.it };
+          if(noPairClash(Object.values(parts), ctx)) return;
+          next.push({ parts, ms: { ...b.ms, [tp.role]: x.m }, sum: b.sum + x.m.rank * (tp.required ? 1.5 : tp.auto ? 0.6 : 1) });
+        });
+      });
+      beams = next.sort((a, b) => b.sum - a.sum).slice(0, 80);
+    });
+    // 帽、包、襪：各自挑最像、而且不違反不搭設定的
+    const accTargets = targets.filter(t => ['hat', 'bag', 'socks'].includes(t.role));
+    let weatherDropped = 0, wearDropped = 0, weatherIgnored = false;
+    const finish = (b) => {
+      const parts = { ...b.parts }, ms = { ...b.ms };
+      accTargets.forEach(tp => {
+        const x = cand[tp.role].find(y => !noPairClash([...Object.values(parts), y.it], ctx));
+        if(x){ parts[tp.role] = x.it; ms[tp.role] = x.m; }
+      });
+      return { parts, ms };
+    };
+    let combos = beams.map(finish).filter(c => {
+      if(wearLogicCheck(c.parts).status === 'no'){ wearDropped++; return false; }
+      return true;
+    });
+    if(useWeather){
+      const ok = combos.filter(c => !weatherBlock(c.parts, ctx.w, 1.6));
+      weatherDropped = combos.length - ok.length;
+      if(ok.length) combos = ok; else if(combos.length){ weatherIgnored = weatherBlock(combos[0].parts, ctx.w, 1.6) || true; }
+    }
+    const results = combos.map(c => {
+      let iw = 0, is = 0;
+      const slots = targets.map(tp => {
+        const it = c.parts[tp.role] || null;
+        const m = c.ms[tp.role] || null;
+        const score = m ? m.score : 0;
+        // 補上的載體部位、或靈感對這個部位什麼都不知道：不列入單品匹配
+        if(!tp.auto && m && m.basis > 0){ const wt = tp.required ? 1.5 : 1; iw += wt; is += wt * score; }
+        return { tp, it, m, score, label: it ? inspLabelOf(score) : 'none' };
+      });
+      const om = inspOutfitMatch(c.parts, insp, targets);
+      const item = iw ? is / iw : om.score;
+      const total = iw ? 0.4 * item + 0.6 * om.score : om.score;
+      return { parts: c.parts, slots, item, outfit: om, total };
+    }).sort((a, b) => b.total - a.total);
+    // 挑出 3 套：彼此至少換掉 1 件核心單品
+    const picked = [];
+    for(const r of results){
+      const key = CORE_ROLES.map(x => r.parts[x] ? r.parts[x].id : '-').join('|');
+      if(picked.some(p => p._key === key)) continue;
+      r._key = key; picked.push(r);
+      if(picked.length >= 3) break;
+    }
+    // 還原程度與缺件
+    picked.forEach(r => {
+      const reqNone = r.slots.filter(s => s.tp.required && s.label === 'none');
+      const reqSub = r.slots.filter(s => s.tp.required && s.label === 'sub');
+      let grade = r.total >= 0.8 && r.outfit.score >= 0.75 ? 'high' : r.total >= 0.6 ? 'partial' : 'low';
+      if(reqNone.length) grade = 'low';
+      else if(grade === 'high' && reqSub.length) grade = 'partial';
+      r.grade = grade;
+      r.missing = r.slots.filter(s => s.label === 'none' && !s.tp.auto).map(s => {
+        // 先找別的部位能不能借（例如外層找不到，用能當中層的襯衫外套）
+        let alt = null;
+        (INSP_ALT_ROLES[s.tp.role] || []).forEach(ar => {
+          inspPoolFor(ar, avail).forEach(it => {
+            if(Object.values(r.parts).some(x => x.id === it.id)) return;
+            const m = inspItemMatch(it, s.tp, insp);
+            if(m.score >= INSP_MATCH_SUB && (!alt || m.score > alt.m.score)) alt = { it, m, role: ar };
+          });
+        });
+        return { slot: s, alt, kind: alt ? 'sub' : s.tp.required ? 'must' : 'skip' };
+      });
+      r.lacks = [...new Set(r.slots.filter(s => s.it && s.m && s.m.lacks.length).map(s => s.it.name))].slice(0, 4);
+    });
+    return { insp, targets, results: picked, ctx, weatherDropped, weatherIgnored, wearDropped, useWeather, avail: avail.length };
+  }
+
+  // 缺件的購物方向（只顯示，不寫入記帳或願望清單）
+  function inspShopText(tp){
+    const bits = [];
+    if(tp.colors[0]) bits.push(inspCn(tp.colors[0]) + (inspCn(tp.colors[0]).length === 1 ? '色' : ''));
+    if(tp.fit) bits.push(tp.fit);
+    if(tp.silhouette) bits.push(tp.silhouette);
+    if(tp.garmentLen && tp.garmentLen !== '一般') bits.push(tp.garmentLen);
+    if(tp.materials[0]) bits.push(tp.materials[0]);
+    bits.push(tp.garmentType[0] || tp.category || INSP_ROLE_LABEL[tp.role]);
+    if(tp.role === 'shoes' && tp.shoeVolume) bits.push(`（鞋型${tp.shoeVolume}）`);
+    return bits.join(' ');
+  }
+
+  const INSP_GRADE = { high: { t: '高度還原', bg: 'rgba(122,150,110,0.3)' }, partial: { t: '部分還原', bg: 'rgba(201,162,39,0.3)' }, low: { t: '低度還原', bg: 'rgba(176,74,47,0.18)' } };
+  const INSP_OUT_LABEL = { palette: '配色關係', proportion: '上下身比例', volume: '視覺份量', style: '風格一致性', layering: '層次與穿法' };
+  function inspFigureEntry(parts){
+    const ids = [], layerMap = {}, sides = {};
+    ['outer', 'mid', 'base', 'inner', 'bottom', 'shoes', 'socks', 'hat', 'bag'].forEach(r => {
+      const it = parts[r];
+      if(!it) return;
+      ids.push(it.id);
+      if(r === 'outer' || r === 'mid') layerMap[it.id] = r;
+      else if(r === 'base') layerMap[it.id] = parts.inner ? 'solo' : 'solo';
+      else if(r === 'inner') layerMap[it.id] = 'inner';
+      if(it._side === 'B') sides[it.id] = 'B';
+    });
+    const e = { itemIds: ids, layerMap };
+    if(Object.keys(sides).length) e.sides = sides;
+    return e;
+  }
+  function renderInspRestore(){
+    const box = document.getElementById('inspResult');
+    if(!box) return;
+    const R = inspRestore;
+    if(!R){ box.innerHTML = ''; box.classList.add('hidden'); return; }
+    box.classList.remove('hidden');
+    const w = R.ctx.w;
+    const wxLine = !R.useWeather ? '只看造型，沒有檢查天氣'
+      : R.weatherIgnored ? `今天 ${w.low}–${w.high}°C 沒有合適的組合${typeof R.weatherIgnored === 'string' ? `（${R.weatherIgnored}）` : ''}，以下先忽略天氣`
+      : `依今天 ${w.low === w.high ? w.low : w.low + '–' + w.high}°C 檢查${R.weatherDropped ? `，排除 ${R.weatherDropped} 個不適合的組合` : ''}`;
+    const head = `<div class="flex items-start justify-between gap-2 mb-2">
+        <div class="min-w-0"><p class="text-[11px]" style="color:rgba(244,239,227,0.55);">還原靈感</p><p class="font-display text-base leading-snug" style="color:var(--paper); word-break:break-word;">${escapeHtml(R.insp.name)}</p></div>
+        <button id="inspResClose" type="button" class="btn-press w-10 h-10 rounded-full shrink-0" aria-label="關閉還原結果" style="background:rgba(244,239,227,0.1); color:var(--paper);">✕</button>
+      </div>
+      <div class="flex items-center gap-2 mb-3 flex-wrap">
+        <button id="inspResWx" type="button" class="btn-press px-3 rounded-full text-xs" style="min-height:2.25rem; ${R.useWeather ? 'background:var(--thread);color:var(--ink);' : 'background:rgba(244,239,227,0.1);color:rgba(244,239,227,0.75);'}">${R.useWeather ? '🌡 考慮天氣' : '🌡 不看天氣'}</button>
+        <span class="text-[11px]" style="color:rgba(244,239,227,0.55);">${escapeHtml(wxLine)}</span>
+      </div>`;
+    if(!R.results.length){
+      box.innerHTML = head + `<div class="p-4 rounded-lg text-xs leading-relaxed" style="background:rgba(244,239,227,0.06); color:rgba(244,239,227,0.75);">衣櫃裡找不到能組成這個靈感的單品${R.wearDropped ? '（有些組合疊穿順序不合理，被排除了）' : ''}。</div>`;
+      bindInspResHead();
+      return;
+    }
+    const cards = R.results.map((r, n) => {
+      const g = INSP_GRADE[r.grade];
+      const rows = r.slots.map(s => {
+        const lab = s.label;
+        const color = lab === 'ok' ? 'rgba(122,150,110,0.3)' : lab === 'sub' ? 'rgba(201,162,39,0.3)' : 'rgba(176,74,47,0.15)';
+        const ago = s.it ? coolAgo(s.it, R.ctx.wear) : null;
+        const name = s.it ? `${s.it.colors && s.it.colors[0] ? colorDotHtml(s.it.colors[0], 11) : ''} <span>${escapeHtml(s.it.name)}${isReversible(s.it) ? `（穿${escapeHtml(sideName(s.it))}那面）` : ''}</span>` : '<span class="opacity-50">衣櫃裡沒有這個部位</span>';
+        const why = lab === 'ok' ? '' : s.m && s.m.diffs.length ? s.m.diffs.slice(0, 2).join('、') : '';
+        return `<div class="py-1.5" style="border-bottom:1px dashed rgba(15,27,45,0.12);">
+          <div class="flex items-center gap-2"><span class="text-[11px] font-mono shrink-0 opacity-55" style="width:2.2rem;">${INSP_ROLE_LABEL[s.tp.role]}</span>
+            <span class="text-sm min-w-0 flex-1 flex items-center gap-1.5" style="word-break:break-word;">${name}</span>
+            ${s.tp.auto ? '' : `<span class="text-[10px] px-1.5 py-0.5 rounded-full shrink-0" style="background:${color};">${INSP_LABEL_TEXT[lab]}</span>`}</div>
+          ${(() => { const sub = [s.tp.required ? '重點部位' : '', why, ago !== null ? '⏳ ' + coolAgoText(ago) : ''].filter(Boolean); return sub.length ? `<p class="text-[11px] opacity-60 mt-0.5" style="padding-left:2.7rem;">${escapeHtml(sub.join('・'))}</p>` : ''; })()}
+        </div>`;
+      }).join('');
+      const oc = r.outfit.comp;
+      const basis = Object.keys(INSP_OUT_LABEL).filter(k => oc[k] !== undefined).map(k => `<span class="inline-block mr-2 whitespace-nowrap">${INSP_OUT_LABEL[k]} ${Math.round(oc[k] * 100)}</span>`).join('');
+      const okN = r.slots.filter(s => !s.tp.auto && s.label === 'ok').length, subN = r.slots.filter(s => !s.tp.auto && s.label === 'sub').length, noneN = r.slots.filter(s => !s.tp.auto && s.label === 'none').length;
+      const must = r.missing.filter(x => x.kind === 'must'), subs = r.missing.filter(x => x.kind !== 'must');
+      const missHtml = r.missing.length ? `<div class="mt-2 p-2.5 rounded-lg text-xs leading-relaxed" style="background:rgba(176,74,47,0.07);">
+          ${must.length ? `<p><b>必要缺件</b>：${must.map(x => escapeHtml(INSP_ROLE_LABEL[x.slot.tp.role] + '（' + inspShopText(x.slot.tp) + '）')).join('、')}。缺了會明顯影響整體造型。</p>` : ''}
+          ${subs.length ? `<p class="${must.length ? 'mt-1' : ''}"><b>可替代缺件</b>：${subs.map(x => x.alt ? escapeHtml(`${INSP_ROLE_LABEL[x.slot.tp.role]}可以改用「${x.alt.it.name}」`) : escapeHtml(`${INSP_ROLE_LABEL[x.slot.tp.role]}不是重點，可以省略`)).join('；')}</p>` : ''}
+        </div>` : '';
+      const shopHtml = must.length ? `<details class="mt-2 text-xs"><summary class="cursor-pointer opacity-70" style="min-height:2rem;">🛍 購物方向（只供參考，不會加入記帳或願望清單）</summary>
+          <ul class="mt-1 ml-4 list-disc leading-relaxed">${must.map(x => `<li>${escapeHtml(inspShopText(x.slot.tp))}</li>`).join('')}</ul></details>` : '';
+      const rated = (R.insp.ratings || []).filter(x => x.ids && x.ids.join('|') === coreItems(r.parts).map(i => i.id).join('|')).slice(-1)[0];
+      return `<div class="tag-card stitch-edge p-4 rise-in">
+        <div class="tag-hole"></div>
+        <div class="flex items-center gap-2 mb-2 pr-6"><span class="text-xs font-semibold px-2 py-1 rounded-full" style="background:${g.bg};">${g.t}</span><span class="text-xs opacity-60">還原度 ${Math.round(r.total * 100)}・第 ${n + 1} 套</span></div>
+        <div class="flex gap-3">
+          <div class="shrink-0 pt-1">${wearFigureSvg(inspFigureEntry(r.parts), 60, 108)}</div>
+          <div class="min-w-0 flex-1">${rows}</div>
+        </div>
+        <div class="mt-2 text-xs leading-relaxed">
+          <p><b>判斷依據</b>：${okN + subN + noneN ? `單品匹配 ${Math.round(r.item * 100)}（符合 ${okN}・替代 ${subN}・無法還原 ${noneN}），` : ''}整套匹配 ${Math.round(r.outfit.score * 100)}</p>
+          <p class="opacity-70 mt-0.5">${basis || '靈感的整套資訊不多，主要看單品'}</p>
+          ${r.outfit.notes.length ? `<p class="opacity-70 mt-0.5">差在：${escapeHtml(r.outfit.notes.slice(0, 3).join('；'))}</p>` : ''}
+          ${r.lacks.length ? `<p class="opacity-55 mt-0.5">補資料會更準：${escapeHtml(r.lacks.join('、'))}（版型、長度或鞋型份量沒填）</p>` : ''}
+        </div>
+        ${missHtml}${shopHtml}
+        <div class="flex items-center justify-between gap-2 mt-3 flex-wrap">
+          <div class="flex items-center gap-0.5" aria-label="這套還原得好嗎">${[1, 2, 3, 4, 5].map(v => `<button type="button" class="inspRate btn-press w-9 h-9 text-lg" data-i="${n}" data-v="${v}" aria-label="${v} 星" style="color:${rated && rated.rating >= v ? '#b8901f' : 'rgba(15,27,45,0.25)'};">★</button>`).join('')}</div>
+          <button type="button" class="inspWear btn-press px-4 py-2 rounded-lg text-xs font-display tracking-wide" data-i="${n}" style="min-height:2.5rem; background:var(--sage); color:var(--ink);">👕 就穿這套</button>
+        </div>
+      </div>`;
+    }).join('');
+    box.innerHTML = head + `<div class="space-y-3">${cards}</div><p class="text-[11px] mt-3 leading-relaxed" style="color:rgba(244,239,227,0.45);">還原只看「像不像靈感」，不考慮喜愛度和穿著習慣；冷卻中的單品照樣會用，只標出多久前穿過。評星只記在這筆靈感，不影響一般自動搭配。</p>`;
+    bindInspResHead();
+    box.querySelectorAll('.inspWear').forEach(b => b.addEventListener('click', () => {
+      const r = R.results[+b.dataset.i];
+      const fe = inspFigureEntry(r.parts);
+      openWearLogForm(null, { itemIds: fe.itemIds, layerMap: fe.layerMap, sides: fe.sides, temp: outfitState.temp, tempHigh: outfitState.tempHigh, conditions: outfitWearConditions(outfitState), inspId: R.insp.id });
+    }));
+    box.querySelectorAll('.inspRate').forEach(b => b.addEventListener('click', () => {
+      const r = R.results[+b.dataset.i];
+      const x = inspirations.find(i => i.id === R.insp.id);
+      if(!x) return;
+      const ids = coreItems(r.parts).map(i => i.id);
+      x.ratings = (x.ratings || []).filter(q => q.ids.join('|') !== ids.join('|'));
+      x.ratings.push({ date: todayStr(), rating: +b.dataset.v, ids });
+      x.updatedAt = new Date().toISOString();
+      saveInspirations();
+      R.insp = x;
+      renderInspRestore();
+      showToast(`已記下 ${b.dataset.v} 星`);
+    }));
+  }
+  function bindInspResHead(){
+    document.getElementById('inspResClose').addEventListener('click', () => { inspRestore = null; renderInspRestore(); });
+    document.getElementById('inspResWx').addEventListener('click', () => {
+      inspRestoreWeather = !inspRestoreWeather;
+      runInspRestore(inspRestore.insp.id, true);
+    });
+  }
+  function runInspRestore(id, keepScroll){
+    const x = inspirations.find(i => i.id === id);
+    if(!x) return;
+    inspRestore = restoreInspiration(x, { weather: inspRestoreWeather });
+    renderInspRestore();
+    if(!keepScroll){ const box = document.getElementById('inspResult'); if(box) box.scrollIntoView({ behavior: 'smooth', block: 'start' }); }
   }
 
   function initInspPane(){
