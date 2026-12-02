@@ -6904,11 +6904,36 @@
   // ---- 風格主軸（Step 1）：依各單品的風格排名與份量，找出主要風格與次要風格 ----
   const STYLE_GENERIC = ['百搭', '內著'];
   function styleCompat2(a, b){
+    // 百搭：相容表裡有你特別設定的就照設定，沒設定的當作相容（橋接用，只影響「貼不貼近主軸」，不參與單品之間的相容度）
+    if((a === '百搭' || b === '百搭') && a !== b){ const ov = outfitSettings.styleCompat[stylePairKey(a, b)]; return ov ? STYLE_STATE_VALUE[ov] : 0.85; }
     if(a === '百搭' || b === '百搭') return 0.85;
     if(a === '內著' || b === '內著') return 0.7;
     return styleCompatValue(a, b);
   }
   const AXIS_ROLE_W = { outer: 1.3, mid: 0.9, base: 1.1, bottom: 1, shoes: 0.8 };
+  // ---- 兩件單品的風格相容度（考慮雙方的風格順位）----
+  // 順位權重：第一 1、第二 0.6、第三 0.35；百搭／內著不參與（百搭只當橋接，不拿來替單品之間的衝突解套）
+  const STYLE_RANK_W = [1, 0.6, 0.35];
+  const STYLE_RANK_F = [1, 0.9, 0.8];   // 「最好的一組」依順位打折：第三順位相容不能跟第一順位相容一樣好
+  function rankedStyles(it){
+    return (it.styles || []).map((s, i) => ({ s, i })).filter(x => !STYLE_GENERIC.includes(x.s));
+  }
+  function pairStyleCompat(a, b){
+    const A = rankedStyles(a), B = rankedStyles(b);
+    if(!A.length || !B.length) return null;
+    let ws = 0, wv = 0, anchor = 0;
+    A.forEach(x => B.forEach(y => {
+      const v = styleCompatValue(x.s, y.s);
+      const w = (STYLE_RANK_W[x.i] || 0.3) * (STYLE_RANK_W[y.i] || 0.3);
+      ws += w; wv += w * v;
+      anchor = Math.max(anchor, v * (STYLE_RANK_F[x.i] || 0.75) * (STYLE_RANK_F[y.i] || 0.75));
+    }));
+    // 一半看「所有順位組合的加權平均」，一半看「順位打折後最合的一組」
+    const value = 0.5 * (wv / ws) + 0.5 * anchor;
+    // 衝突：雙方第一順位是「避免」，而且其他順位救不回來（低於「普通」）
+    const clash = styleStateOf(A[0].s, B[0].s) === 'bad' && value < STYLE_STATE_VALUE.ok;
+    return { value, clash };
+  }
   function styleAxis(parts, target){
     const w = {};
     CORE_ROLES.forEach(r => {
@@ -6963,15 +6988,17 @@
       fit += rw * itemAxisFit(it, axis); wsum += rw;
     });
     fit = wsum ? fit / wsum : 0.6;
-    // 單品之間彼此相容（兩兩比對）
+    // 單品之間彼此相容（兩兩比對，考慮雙方的風格順位；只標百搭／內著的單品不參與）
     const known = core.filter(it => (it.styles || []).length);
+    const ranked = known.filter(it => rankedStyles(it).length);
     let coh = 0.6;
-    if(known.length >= 2){
+    const clashes = [];
+    if(ranked.length >= 2){
       let s = 0, n = 0;
-      for(let i = 0; i < known.length; i++) for(let j = i + 1; j < known.length; j++){
-        let b = 0;
-        known[i].styles.forEach(x => known[j].styles.forEach(y => { b = Math.max(b, styleCompat2(x, y)); }));
-        s += b; n++;
+      for(let i = 0; i < ranked.length; i++) for(let j = i + 1; j < ranked.length; j++){
+        const pc = pairStyleCompat(ranked[i], ranked[j]);
+        s += pc.value; n++;
+        if(pc.clash) clashes.push([ranked[i], ranked[j]]);
       }
       coh = s / n;
     }
@@ -6989,7 +7016,18 @@
     if(offHeroes.length) score -= 0.2 * offHeroes.length;
     // 和主軸最不搭的單品（說明用）
     const off = core.filter(it => (it.styles || []).length && itemAxisFit(it, axis) < 0.5);
-    return { score: clamp01(score), axis, fit, coh, scattered, suit, off, offHeroes, known: known.length };
+    // 「避免」的組合：整套方向明確、衝突都來自同一件（刻意混搭）→ 輕扣；多組衝突又沒有明確方向 → 排除
+    const clearAxis = axis.target ? fit >= 0.65 : (axis.share >= 0.4 && !scattered);
+    let culprit = null;
+    if(clashes.length){
+      const ids = clashes.map(p => p.map(it => it.id));
+      const common = ids[0].find(id => ids.every(pr => pr.includes(id)));
+      // 混搭的那件不能是帶著主風格的單品（否則是整套跟主角對立，不是少數單品刻意混搭）
+      if(common) culprit = core.find(it => it.id === common && !rankedStyles(it).some(x => x.s === axis.main)) || null;
+    }
+    const mixOk = !!(clashes.length && clearAxis && culprit && !offHeroes.some(it => it.id === culprit.id));
+    const styleExclude = clashes.length >= 2 && !clearAxis;
+    return { score: clamp01(score), axis, fit, coh, scattered, suit, off, offHeroes, known: known.length, clashes, clearAxis, culprit, mixOk, styleExclude };
   }
 
   // ---- 版型與比例（Step 3、5 與「整體比例檢查」）----
@@ -7590,7 +7628,13 @@
     return out;
   }
 
-  const DRY_PROOF_PEN = 4;   // 沒下雨時防水／防潑水鞋的扣分（總分 0–100）
+  const DRY_PROOF_PEN = 4;
+  const STYLE_CLASH_PEN = 6;   // 每一組「避免」的風格衝突扣 6 分（最多算 2 組）；刻意混搭（方向明確、只有一件）扣一半
+  function styleClashPen(st){
+    if(!st.clashes || !st.clashes.length) return 0;
+    return Math.min(2, st.clashes.length) * STYLE_CLASH_PEN * (st.mixOk ? 0.5 : 1);
+  }
+  const DETACH_SET_BONUS = 5;   // 外殼＋內膽組合的加分（總分 0–100）   // 沒下雨時防水／防潑水鞋的扣分（總分 0–100）
   function scoreOutfit(parts, ctx){
     const core = CORE_ROLES.map(r => parts[r]).filter(Boolean);
     const st = styleCheck(parts, ctx);
@@ -7616,8 +7660,11 @@
     const wl = wearLogicCheck(parts);
     // 沒下雨時，防水／防潑水鞋款往後排（雨天再穿）
     if(!ctx.w.rain && parts.shoes && hasFn(parts.shoes, ['防水', '防潑水'])) total -= DRY_PROOF_PEN;
+    // 外殼＋內膽一起穿（套裝不是「不要」時）：本來就設計成一起穿，優先推薦
+    if(ctx.suit !== 'no' && parts.outer && parts.mid && isDetachableSet(parts.mid, parts.outer)) total += DETACH_SET_BONUS;
     if(wl.status === 'special') total -= WEAR_SPECIAL_PEN;
     else if(wl.status === 'no') total -= 30;
+    total -= styleClashPen(st);   // 風格「避免」的組合降低優先
     return { total, comp: { habit: hb, style: st.score, fit: pr.score, color: co.score, material: matSeason, like: lk }, st, pr, co, ma, wx, repeated, fb, wl };
   }
 
@@ -7684,7 +7731,8 @@
     const shapeText = (shapeBits.length ? shapeBits.join('・') : '版型資料不足') + (shapeNote ? `。${shapeNote}` : '');
     // 搭配理由
     const reasons = [];
-    reasons.push(`風格：${main}為主${sec ? `、${sec}為輔` : ''}${s.st.coh >= 0.8 ? '，單品之間彼此相容' : s.st.coh < 0.55 ? '，混搭程度較高' : ''}${s.st.scattered ? '（風格有點分散）' : ''}`);
+    reasons.push(`風格：${main}為主${sec ? `、${sec}為輔` : ''}${s.st.coh >= 0.75 ? '，單品之間彼此相容' : s.st.coh < 0.5 ? '，混搭程度較高' : ''}${s.st.scattered ? '（風格有點分散）' : ''}`);
+    if(s.st.mixOk && s.st.culprit) reasons.push(`風格：「${itemDesc(s.st.culprit)}」是刻意混搭（跟其他單品的第一風格屬於「避免」，但整套方向明確）`);
     if(s.st.suit) reasons.push(isDetachableSet(s.st.suit.a, s.st.suit.b)
       ? `外殼＋內膽一起穿：${s.st.suit.name ? s.st.suit.name + '（' : ''}${itemDesc(s.st.suit.a)}＋${itemDesc(s.st.suit.b)}${s.st.suit.name ? '）' : ''}`
       : `成套穿：${s.st.suit.name || '套裝'}（${itemDesc(s.st.suit.a)}＋${itemDesc(s.st.suit.b)}）`);
@@ -7695,7 +7743,7 @@
     CORE_ROLES.forEach(r => { const it = parts[r]; if(it) (it.features || []).forEach(f => { feats[f] = (feats[f] || 0) + 1; }); });
     const sharedFeat = Object.entries(feats).filter(([f, c]) => c >= 2).map(([f]) => f);
     if(sharedFeat.length) reasons.push(`細節：${sharedFeat.slice(0, 2).join('、')}在不同單品重複出現`);
-    const warns = [...s.st.off.slice(0, 1).map(it => `「${itemDesc(it)}」的風格和主軸比較遠`), ...s.pr.warn, ...s.co.warn, ...s.ma.warn];
+    const warns = [...s.st.off.slice(0, 1).map(it => `「${itemDesc(it)}」的風格和主軸比較遠`), ...(s.st.clashes && s.st.clashes.length && !s.st.mixOk ? [`有 ${s.st.clashes.length} 組單品風格屬於「避免」（${s.st.clashes.slice(0, 2).map(p => p.map(it => itemDesc(it)).join('×')).join('、')}）`] : []), ...s.pr.warn, ...s.co.warn, ...s.ma.warn];
     if(s.repeated) warns.push('跟最近 14 天穿過的某一套幾乎一樣');
     // 整體評價
     const feature = {
@@ -8015,9 +8063,17 @@
   }
   // 依分工挑出最後的幾套（每 3 套一批：最愛→活化少穿→探索新組合）；同一件單品最多出現 2 次（指定的除外）
   // 活化少穿／探索新組合挑的時候，排除「主角不符合風格」或「有單品明顯不搭風格主軸」的組合（指定的單品除外）
-  const styleOkForRole = c => !(c.s.st.offHeroes || []).length && !(c.s.st.off || []).length;
+  // 風格「避免」的組合：活化少穿不挑；探索新組合只收「方向明確、只有一件刻意混搭」的
+  // （刻意混搭的那一件本來就跟主軸遠，探索新組合不因它算「明顯不搭」；其他單品仍要貼近主軸）
+  const styleOkForRole = (c, role) => {
+    const st = c.s.st, mix = role === 'explore' && st.mixOk;
+    const off = (st.off || []).filter(it => !(mix && st.culprit && it.id === st.culprit.id));
+    return !(st.offHeroes || []).length && !off.length && (!(st.clashes || []).length || mix);
+  };
   // 先在分數相近的裡面找符合風格的；沒有就從整個候選池拿分數最高的幾套符合風格的；都沒有才放寬
-  const pickStyleOk = (near0, pool) => { const a = near0.filter(styleOkForRole); if(a.length) return a; const b = pool.filter(styleOkForRole).slice(0, 5); return b.length ? b : near0; };
+  const pickStyleOk = (near0, pool, role) => { const ok = c => styleOkForRole(c, role); const a = near0.filter(ok); if(a.length) return a; const b = pool.filter(ok).slice(0, 5); return b.length ? b : near0; };
+  // 探索新組合：刻意混搭（mixOk）不扣風格衝突分
+  const exploreBack = s => (s.wl && s.wl.status === 'special' ? WEAR_SPECIAL_PEN : 0) + (s.st.mixOk ? styleClashPen(s.st) : 0);
   function pickRoleBatches(sorted, n, lockedIds, ctx){
     const chosen = [], uses = {};
     const seenPairs = wornPairSet();
@@ -8038,7 +8094,7 @@
         const pool = sorted.filter(c => !chosen.includes(c) && okUse(c) && chosen.every(x => outfitDiffCount(x, c) >= minDiff));
         if(!pool.length) break;
         // 活化少穿／探索新組合：這一段沒有符合風格的組合時，先放寬「差異度」再找，不要直接拿風格不符的
-        if(role !== 'classic' && mu !== 4 && !pool.some(styleOkForRole)) break;
+        if(role !== 'classic' && mu !== 4 && !pool.some(c => styleOkForRole(c, role))) break;
         const top = pool[0].total;
         let pick, pickRole = role;
         if(role === 'classic'){
@@ -8051,15 +8107,15 @@
         else if(role === 'rare'){
           // 活化少穿也要符合風格：主角沒有這套的風格、或有單品明顯不搭的不挑（全都不符合時才放寬）
           const near0 = pool.filter(c => c.total >= top - 15);
-          const near = pickStyleOk(near0, pool);
+          const near = pickStyleOk(near0, pool, 'rare');
           pick = best(near, c => outfitRarity(c, ctx) + c.total / 1000);
         }else{
           const page = Math.floor(chosen.length / 3);
           const pageMains = new Set(chosen.slice(page * 3).map(c => c.s.st.axis.main).filter(Boolean));
           // 特殊搭配在探索新組合不扣分
-          const exT = c => c.total + (c.s.wl && c.s.wl.status === 'special' ? WEAR_SPECIAL_PEN : 0);
+          const exT = c => c.total + exploreBack(c.s);
           const near0 = pool.filter(c => exT(c) >= top - 18);
-          const near = pickStyleOk(near0, pool);
+          const near = pickStyleOk(near0, pool, 'explore');
           pick = best(near, c => exploreScore(c, pageMains) + exT(c) / 1000);
         }
         chosen.push(pick);
@@ -8403,6 +8459,15 @@
       finalCands = keep.sort((a, b) => b.total - a.total);
       if(!finalCands.length) return { outfits: [], missing: [], conflicts: ['符合條件的組合配色都不協調，試著放寬指定的顏色或單品'], ctx };
     }
+    // 風格「避免」出現好幾組、整套又沒有明確方向 → 排除（候選不夠時才放回、排很後面）
+    {
+      const lockedClash = c => (c.s.st.clashes || []).some(p => p.some(it => lockedIds.has(it.id)));
+      const isEx = c => c.s.st.styleExclude && !c.classicFrom && !lockedClash(c);
+      const okC = finalCands.filter(c => !isEx(c));
+      ctx.styleExcluded = finalCands.length - okC.length;
+      if(okC.length >= (maxResults || 9) * 2) finalCands = okC;
+      else { finalCands.forEach(c => { if(isEx(c)) c.total -= 20; }); finalCands.sort((a, b) => b.total - a.total); }
+    }
     // 重搭：剛才出現過的同一套不再給（不夠時才放回、但排很後面）；出現過的單品每次扣 3 分，讓新的一批換上其他單品（指定的不扣）
     if(skip && skip.cores && skip.cores.size){
       const fresh = finalCands.filter(c => !skip.cores.has(outfitCoreKey(c.parts)));
@@ -8470,7 +8535,7 @@
         parts = fixed; s = s2;
       }
       const o = { parts, list: partsList(parts), total: s.total, comp: s.comp, s, type: c.type, batchRole: c.batchRole, classicFrom: c.classicFrom, classicSwap: c.classicSwap, colorFix: c.colorFix };
-      if(c.batchRole === 'explore' && s.wl.status === 'special') o.total += WEAR_SPECIAL_PEN;   // 探索新組合不扣特殊搭配分
+      if(c.batchRole === 'explore') o.total += exploreBack(s);   // 探索新組合不扣特殊搭配分、刻意混搭不扣風格衝突分
       if(s.wl.status === 'no') return null;   // 補上內搭後才變成不合理的，不給
       o.report = lookReport(o, ctx);
       o.roleNote = batchRoleNote(o, ctx);
@@ -8887,6 +8952,8 @@
   const COMPAT_COLOR = { good: '#4f6b3f', ok: 'rgba(15,27,45,0.6)', bad: 'var(--rust)' };
   let compatStyle = null;
   const outfitSecOpen = new Set();   // 搭配設定裡展開中的區塊（重畫時保留）
+  // 版本標記：確認手機上開的是不是最新版（每次改版更新）
+  const APP_VERSION = '2026-12-02 v37（風格相容規則）';
   const ACCENT_MODE_INFO = {
     habit: { label: '照我的習慣', desc: '依穿搭紀錄裡有亮色點綴的比例，控制每批出現幾套（預設）' },
     free: { label: '自由搭配', desc: '不限制次數，配色檢查通過就可以用' },
@@ -8948,7 +9015,8 @@
         <p class="text-[11px] mb-2 leading-relaxed" style="color:rgba(244,239,227,0.5);">在搭配卡片下方「評這套」打星：1–2 星的同一套不會再出現，組合會扣分（點了最不搭的那件扣更重）；4–5 星的組合會加分。評分會一起放進備份。</p>
         <button id="fbClear" type="button" class="btn-press text-[11px] underline" style="color:var(--thread-soft);">清除全部評分</button>
       </div></details>
-      </div>`;
+      </div>
+      <p class="text-[10px] mt-3 text-right" style="color:rgba(244,239,227,0.35);">版本 ${APP_VERSION}</p>`;
     wrap.querySelectorAll('.acMode').forEach(b => b.addEventListener('click', ()=>{
       if(outfitSettings.accentMode === b.dataset.m) return;
       outfitSettings.accentMode = b.dataset.m;
