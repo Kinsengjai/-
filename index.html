@@ -654,6 +654,21 @@
     <section id="panelOutfit" class="hidden">
       <div class="poemCaption"><span class="poemLine">更上一層樓</span><span class="poemSub">天冷了，就再加一層</span></div>
 
+      <!-- 自動搭配／靈感 分頁切換（靈感穿搭和一般自動搭配完全分開） -->
+      <div role="tablist" class="grid grid-cols-2 gap-1 p-1 mb-3 rounded-full" style="background:rgba(244,239,227,0.08);">
+        <button type="button" role="tab" class="otModeBtn btn-press rounded-full text-sm font-display tracking-wide" data-mode="auto" style="min-height:2.75rem;">✨ 自動搭配</button>
+        <button type="button" role="tab" class="otModeBtn btn-press rounded-full text-sm font-display tracking-wide" data-mode="insp" style="min-height:2.75rem;">💡 靈感</button>
+      </div>
+
+      <!-- 靈感分頁 -->
+      <div id="otInspPane" class="hidden">
+        <button id="inspAddBtn" type="button" class="btn-press w-full py-3.5 rounded-lg font-display tracking-wide text-base mb-3" style="background:var(--thread); color:var(--ink);">＋ 新增靈感</button>
+        <div id="inspFilters" class="flex gap-1.5 mb-3 overflow-x-auto pb-1" style="-webkit-overflow-scrolling:touch;"></div>
+        <div id="inspList" class="space-y-3"></div>
+        <p class="text-[11px] mt-4 leading-relaxed text-center" style="color:rgba(244,239,227,0.45);">靈感只存拆解後的資料，不存照片；用衣櫃單品還原靈感會在下一階段加入</p>
+      </div>
+
+      <div id="otAutoPane">
       <!-- 今天的天氣 -->
       <div class="tag-card stitch-edge p-4 mb-3 rise-in">
         <div class="tag-hole"></div>
@@ -743,6 +758,7 @@
           </div>
         </div>
       </details>
+      </div><!-- /otAutoPane -->
     </section>
   </main>
 </div>
@@ -1979,7 +1995,7 @@
   }
 
   function openBackupPanel(){
-    const exportData = JSON.stringify({ records, wishlist, wardrobe, wearLog, scoreSettings, outfitSettings, outfitFeedback, customOptions, exportedAt: new Date().toISOString() });
+    const exportData = JSON.stringify({ records, wishlist, wardrobe, wearLog, scoreSettings, outfitSettings, outfitFeedback, inspirations, customOptions, exportedAt: new Date().toISOString() });
 
     detailModalContent.innerHTML = `
       <div class="tag-hole"></div>
@@ -2078,6 +2094,12 @@
       if(Array.isArray(parsed.outfitFeedback)){
         outfitFeedback = normalizeOutfitFeedback(parsed.outfitFeedback);
         saveOutfitFeedback();
+      }
+      // 舊版備份沒有靈感時，保留這裡目前的靈感
+      if(Array.isArray(parsed.inspirations)){
+        inspirations = parsed.inspirations.map(normalizeInspiration).filter(Boolean);
+        saveInspirations();
+        renderInspList();
       }
       if(parsed.outfitSettings){
         outfitSettings = normalizeOutfitSettings(parsed.outfitSettings);
@@ -8958,7 +8980,7 @@
   let compatStyle = null;
   const outfitSecOpen = new Set();   // 搭配設定裡展開中的區塊（重畫時保留）
   // 版本標記：確認手機上開的是不是最新版（每次改版更新）
-  const APP_VERSION = '2026-12-02 v38（自動抓天氣）';
+  const APP_VERSION = '2026-12-02 v39（靈感資料管理）';
   const ACCENT_MODE_INFO = {
     habit: { label: '照我的習慣', desc: '依穿搭紀錄裡有亮色點綴的比例，控制每批出現幾套（預設）' },
     free: { label: '自由搭配', desc: '不限制次數，配色檢查通過就可以用' },
@@ -9207,6 +9229,591 @@
     renderChipPicker('otInner', [{ value: 'always', label: '每套都要' }, { value: 'auto', label: '不一定' }], innerSel, null, { single: true, onChange: () => { outfitState.inner = innerSel[0] || 'always'; saveOutfitState(); } });
     renderChipPicker('otSuit', [{ value: 'auto', label: '自動' }, { value: 'yes', label: '要穿套裝' }, { value: 'no', label: '不要套裝' }], suitSel, null, { single: true, onChange: () => { outfitState.suit = suitSel[0] || 'auto'; saveOutfitState(); } });
   }
+  // =====================================================================
+  // ---- 靈感穿搭（第一階段：靈感資料管理）----
+  // 靈感＝把喜歡的造型拆成六個維度（風格、單品類型、輪廓、比例、配色、層次）的結構化資料。
+  // 只存拆解後的資料，不存照片；和一般自動穿搭完全分開（generateOutfits 不讀這裡的資料）。
+  // =====================================================================
+  const INSP_STORAGE_KEY = 'wardrobeLedgerInspirations';
+  const INSP_CODE_TAG = 'BRSJ-INSP-1';
+  const INSP_SCOPES = [
+    { value: 'full', label: '整套穿搭' }, { value: 'topBottom', label: '上下身組合' }, { value: 'item', label: '單品搭配方式' },
+    { value: 'color', label: '配色' }, { value: 'proportion', label: '版型與比例' }, { value: 'layering', label: '層次穿法' },
+  ];
+  const INSP_ROLES = [
+    { value: 'outer', label: '外層' }, { value: 'mid', label: '中層' }, { value: 'base', label: '上身' }, { value: 'inner', label: '內搭' },
+    { value: 'bottom', label: '下身' }, { value: 'shoes', label: '鞋' }, { value: 'hat', label: '帽' }, { value: 'bag', label: '包' }, { value: 'socks', label: '襪' },
+  ];
+  const INSP_ROLE_LABEL = Object.fromEntries(INSP_ROLES.map(r => [r.value, r.label]));
+  const INSP_ROLE_CATS = {
+    outer: ['外套'], mid: ['襯衫', '長袖Tee', '外套'], base: ['短袖Tee', '長袖Tee', '襯衫'], inner: ['短袖Tee', '長袖Tee', '內著'],
+    bottom: ['長褲', '短褲'], shoes: ['鞋子'], hat: ['帽子'], bag: ['包包'], socks: ['襪子'],
+  };
+  const INSP_CONF = ['sure', 'low', 'unknown'];
+  const INSP_CONF_LABEL = { sure: '確定', low: '低信心', unknown: '未知' };
+  const INSP_FAV = [{ value: 'none', label: '未收藏' }, { value: 'fav', label: '收藏' }, { value: 'love', label: '最愛' }];
+  const INSP_RATIO = ['上短下長', '上下均分', '上長下短'];
+  const INSP_TVB = ['上寬下窄', '上窄下寬', '上下皆寬', '上下皆窄'];
+  const INSP_LIGHT = ['上淺下深', '上深下淺', '全身淺色', '全身深色', '深淺交錯'];
+  const INSP_CHROMA = ['低', '中', '高'];
+  const INSP_TEMP = ['冷', '中性', '暖'];
+  const INSP_HOW = ['單穿', '敞開', '拉上', '下擺露出', '領口露出', '塞衣', '半塞', '捲袖', '綁腰', '披肩'];
+  // 每個部位要標信心的欄位（照片看不出來的標「未知」，不列入之後的比對）
+  const INSP_PART_CONF_KEYS = ['category', 'colors', 'fit', 'silhouette', 'garmentLen', 'materials'];
+
+  // 顏色名稱對照：內建色系名稱有斜線（例如「米/卡其」），文字描述或靈感碼可能只寫其中一個字或常見別名
+  const INSP_COLOR_ALIAS = { '杏': '米/卡其', '駝': '米/卡其', '燕麥': '米/卡其', '奶茶': '米/卡其', '咖啡': '棕', '巧克力': '棕', '海軍藍': '藍', '深藍': '藍', '丹寧藍': '藍', '軍綠': '綠', '橄欖': '綠', '墨綠': '綠', '酒紅': '紅/酒紅', '勃根地': '紅/酒紅', '芥末': '黃/橘', '橙': '黃/橘', '碳灰': '灰', '炭灰': '灰', '淺灰': '灰', '深灰': '灰' };
+  function inspColorAliases(){
+    const out = [];
+    colorFamilies().forEach(c => {
+      out.push([c.name, c.name]);
+      if(c.name.includes('/')) c.name.split('/').forEach(a => { if(a) out.push([a, c.name]); });
+    });
+    Object.entries(INSP_COLOR_ALIAS).forEach(([a, n]) => { if(!out.some(x => x[0] === a) && colorFamilies().some(c => c.name === n)) out.push([a, n]); });
+    return out.sort((a, b) => b[0].length - a[0].length);
+  }
+  function inspColorCanon(name){
+    if(!name || colorFamilies().some(c => c.name === name)) return name;
+    const hit = inspColorAliases().find(([a]) => a === name);
+    return hit ? hit[1] : name;
+  }
+  function loadInspirations(){
+    try{ const a = JSON.parse(localStorage.getItem(INSP_STORAGE_KEY)); return Array.isArray(a) ? a.map(normalizeInspiration).filter(Boolean) : []; }catch(e){ return []; }
+  }
+  function saveInspirations(){
+    try{ localStorage.setItem(INSP_STORAGE_KEY, JSON.stringify(inspirations)); }catch(e){ showToast('儲存失敗：手機空間不足'); }
+  }
+  // 把任何來源（靈感碼、舊資料、表單）整理成安全的格式：缺的欄位給空值，看不懂的值丟掉
+  function normalizeInspiration(o){
+    if(!o || typeof o !== 'object') return null;
+    const str = v => typeof v === 'string' ? v.trim() : '';
+    const pick = (v, list) => list.includes(v) ? v : '';
+    const arr = v => (Array.isArray(v) ? v : (typeof v === 'string' && v ? [v] : [])).map(x => str(x)).filter(Boolean);
+    const cols = v => [...new Set(arr(v).map(inspColorCanon))];
+    const conf = (v, has) => INSP_CONF.includes(v) ? v : (has ? 'sure' : 'unknown');
+    const now = new Date().toISOString();
+    const st = o.style && typeof o.style === 'object' ? o.style : {};
+    const style = { main: str(st.main), second: str(st.second) };
+    style.conf = conf(st.conf, !!style.main);
+    if(style.conf === 'unknown'){ style.main = ''; style.second = ''; }   // 標成未知＝不存值
+    const parts = (Array.isArray(o.parts) ? o.parts : []).map(p => {
+      if(!p || typeof p !== 'object' || !INSP_ROLE_LABEL[p.role]) return null;
+      const q = {
+        role: p.role,
+        category: str(p.category),
+        garmentType: arr(p.garmentType).slice(0, 2),
+        colors: cols(p.colors).slice(0, 4),
+        patterns: arr(p.patterns).slice(0, 2),
+        fit: pick(str(p.fit), ['合身', '標準', '寬鬆', 'Oversized']),
+        silhouette: pick(str(p.silhouette), ['直筒', '繭型', 'A字', 'H型', '錐形', 'Boxy']),
+        garmentLen: pick(str(p.garmentLen), ['短版', '一般', '長版']),
+        materials: arr(p.materials).slice(0, 3),
+        styles: arr(p.styles).slice(0, 3),
+        shoeVolume: pick(str(p.shoeVolume), ['精簡', '適中', '厚重']),
+        key: !!p.key,
+        note: str(p.note),
+      };
+      const pc = p.conf && typeof p.conf === 'object' ? p.conf : {};
+      q.conf = {};
+      INSP_PART_CONF_KEYS.forEach(k => {
+        const has = Array.isArray(q[k]) ? q[k].length > 0 : !!q[k];
+        q.conf[k] = has ? conf(pc[k], true) : 'unknown';   // 沒有值一律是未知
+        if(q.conf[k] === 'unknown' && has && pc[k] === 'unknown'){ q[k] = Array.isArray(q[k]) ? [] : ''; }
+      });
+      return q;
+    }).filter(Boolean).slice(0, 12);
+    const pr = o.proportion && typeof o.proportion === 'object' ? o.proportion : {};
+    const proportion = { ratio: pick(str(pr.ratio), INSP_RATIO), topVsBottom: pick(str(pr.topVsBottom), INSP_TVB), shoeVolume: pick(str(pr.shoeVolume), ['精簡', '適中', '厚重']) };
+    proportion.conf = conf(pr.conf, !!(proportion.ratio || proportion.topVsBottom || proportion.shoeVolume));
+    if(proportion.conf === 'unknown'){ proportion.ratio = ''; proportion.topVsBottom = ''; proportion.shoeVolume = ''; }
+    const pa = o.palette && typeof o.palette === 'object' ? o.palette : {};
+    const palette = { main: inspColorCanon(str(pa.main)), secondary: cols(pa.secondary).slice(0, 3), accent: cols(pa.accent).slice(0, 2),
+      lightness: pick(str(pa.lightness), INSP_LIGHT), chroma: pick(str(pa.chroma), INSP_CHROMA), temp: pick(str(pa.temp), INSP_TEMP) };
+    palette.conf = conf(pa.conf, !!palette.main);
+    if(palette.conf === 'unknown'){ palette.main = ''; }
+    const layering = (Array.isArray(o.layering) ? o.layering : []).map(l => l && INSP_ROLE_LABEL[l.role] ? { role: l.role, how: str(l.how).slice(0, 20) } : null).filter(Boolean).slice(0, 8);
+    const tried = o.tried && typeof o.tried === 'object' ? o.tried : {};
+    return {
+      id: str(o.id) || ('insp_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6)),
+      name: str(o.name).slice(0, 40) || '未命名靈感',
+      scope: INSP_SCOPES.some(s => s.value === o.scope) ? o.scope : 'full',
+      source: o.source === 'photo' ? 'photo' : 'text',
+      note: str(o.note).slice(0, 500),
+      style, parts,
+      outOfFrame: arr(o.outOfFrame).filter(r => INSP_ROLE_LABEL[r]),
+      proportion, palette, layering,
+      fav: ['none', 'fav', 'love'].includes(o.fav) ? o.fav : (o.fav === true ? 'fav' : 'none'),
+      // 第三階段預留：還原次數與實際穿著評分（第一階段只保存，不分析）
+      tried: { count: Math.max(0, parseInt(tried.count) || 0), last: str(tried.last) || null },
+      ratings: (Array.isArray(o.ratings) ? o.ratings : []).filter(r => r && typeof r.rating === 'number').map(r => ({ date: str(r.date), rating: Math.max(1, Math.min(5, Math.round(r.rating))), ids: arr(r.ids) })),
+      createdAt: str(o.createdAt) || now,
+      updatedAt: str(o.updatedAt) || str(o.createdAt) || now,
+      v: 1,
+    };
+  }
+  let inspirations = loadInspirations();
+
+  // ---- 靈感碼：Claude 拆解後回傳的文字（開頭 BRSJ-INSP-1，後面是 JSON；一筆或多筆）----
+  function parseInspirationCode(raw){
+    const s = String(raw || '').trim();
+    if(!s) return { error: '請先貼上靈感碼' };
+    const i = s.search(/[\[{]/);
+    if(i === -1) return { error: '沒有找到靈感資料，請確認整段複製（含大括號）' };
+    let body = s.slice(i);
+    const last = Math.max(body.lastIndexOf('}'), body.lastIndexOf(']'));
+    if(last !== -1) body = body.slice(0, last + 1);
+    let data;
+    try{ data = JSON.parse(body); }catch(e){ return { error: '靈感碼格式不完整，請確認整段複製' }; }
+    const list = (Array.isArray(data) ? data : (Array.isArray(data.inspirations) ? data.inspirations : [data]))
+      .map(x => { const n = normalizeInspiration({ ...x, id: '', createdAt: '', updatedAt: '' }); return n; }).filter(Boolean);
+    if(!list.length) return { error: '靈感碼裡沒有可用的靈感' };
+    return { list };
+  }
+
+  // ---- 文字描述的離線解析（關鍵字對照現有選項；抓不到的留未知，一律要你確認）----
+  function parseInspirationText(text){
+    const t = String(text || '').trim();
+    const colorAl = inspColorAliases();
+    const colorNames = colorAl.map(x => x[0]);
+    const styleNames = styleOptions().slice().sort((a, b) => b.length - a.length);
+    const matNames = materialMaster().filter(m => m !== '其他' && m.length >= 1).sort((a, b) => b.length - a.length);
+    const findAll = (seg, names) => {
+      const out = []; let rest = seg;
+      names.forEach(n => { const k = rest.indexOf(n); if(k !== -1){ out.push({ n, k }); rest = rest.slice(0, k) + '\u0000'.repeat(n.length) + rest.slice(k + n.length); } });
+      return out.sort((a, b) => a.k - b.k).map(x => x.n);
+    };
+    const ROLE_KW = [
+      ['inner', /內搭|打底|高領內/], ['outer', /外套|夾克|大衣|風衣|西裝外套|blazer|派克|parka|羽絨|風殼|教練外套|機車/i],
+      ['shoes', /鞋|靴|loafer|sneaker/i], ['hat', /帽(?!T)/], ['bag', /包/], ['socks', /襪/],
+      ['bottom', /褲|裙|jeans|pants/i], ['base', /tee|t恤|T恤|上衣|背心|polo|襯衫|衛衣|帽T|針織|毛衣|長袖|短袖/i],
+    ];
+    const GT_KW = [['帽T', /帽T|連帽/i], ['衛衣', /衛衣|大學T/], ['Polo', /polo/i], ['襯衫', /襯衫/], ['開襟衫', /開襟/], ['針織衫', /針織|毛衣/], ['背心', /背心/], ['長袖T', /長袖(T|Tee|t)/i], ['T恤', /tee|t恤|T恤/i], ['外套', /外套|夾克|大衣|風衣|parka/i]];
+    const segs = t.split(/[，,、；;+＋\n。]|搭配|配上|加上|再加|外搭/).map(x => x.trim()).filter(Boolean);
+    const parts = [], layering = [];
+    segs.forEach(seg => {
+      const roleHit = ROLE_KW.find(([, re]) => re.test(seg));
+      if(!roleHit) return;
+      const role = roleHit[0];
+      if(parts.some(p => p.role === role)) return;
+      const p = { role, colors: [...new Set(findAll(seg, colorNames).map(a => colorAl.find(x => x[0] === a)[1]))].slice(0, 3), materials: findAll(seg, matNames).slice(0, 2), garmentType: [], conf: {} };
+      if(/oversized|超寬|大廓形|落肩/i.test(seg)) p.fit = 'Oversized';
+      else if(/寬鬆|寬版|寬|鬆/.test(seg)) p.fit = '寬鬆';
+      else if(/合身|修身|貼身|窄版/.test(seg)) p.fit = '合身';
+      if(/直筒/.test(seg)) p.silhouette = '直筒';
+      else if(/錐形|窄管|tapered/i.test(seg)) p.silhouette = '錐形';
+      else if(/A字|喇叭/.test(seg)) p.silhouette = 'A字';
+      else if(/繭型|蛋型/.test(seg)) p.silhouette = '繭型';
+      else if(/boxy|方正/i.test(seg)) p.silhouette = 'Boxy';
+      if(/短版|crop/i.test(seg)) p.garmentLen = '短版'; else if(/長版|過膝/.test(seg)) p.garmentLen = '長版';
+      if(role === 'shoes'){ if(/厚底|厚重|老爹|大頭|boots?|靴/i.test(seg)) p.shoeVolume = '厚重'; else if(/樂福|帆布|低筒|輕薄|平底|德訓/.test(seg)) p.shoeVolume = '精簡'; }
+      const gt = ['base', 'mid', 'inner', 'outer'].includes(role) ? GT_KW.find(([, re]) => re.test(seg)) : null;
+      if(gt) p.garmentType = [gt[0]];
+      if(role === 'bottom') p.category = /短褲/.test(seg) ? '短褲' : /褲/.test(seg) ? '長褲' : '';
+      else if(role === 'shoes') p.category = '鞋子';
+      else if(role === 'hat') p.category = '帽子';
+      else if(role === 'bag') p.category = '包包';
+      else if(role === 'socks') p.category = '襪子';
+      else if(role === 'outer') p.category = '外套';
+      else if(gt && gt[0] === '襯衫') p.category = '襯衫';
+      else if(/長袖/.test(seg)) p.category = '長袖Tee';
+      else if(gt && gt[0] === 'T恤') p.category = '短袖Tee';
+      if(/敞開|打開|不扣|開著穿/.test(seg)) layering.push({ role, how: '敞開' });
+      if(/露出|露下擺|下擺/.test(seg)) layering.push({ role, how: '下擺露出' });
+      if(/塞/.test(seg)) layering.push({ role, how: /半塞/.test(seg) ? '半塞' : '塞衣' });
+      parts.push(p);
+    });
+    const order = ['outer', 'mid', 'base', 'inner', 'bottom', 'shoes', 'hat', 'bag', 'socks'];
+    parts.sort((a, b) => order.indexOf(a.role) - order.indexOf(b.role));
+    const sty = findAll(t, styleNames);
+    const big = ['outer', 'base', 'bottom'].map(r => parts.find(p => p.role === r)).filter(p => p && p.colors.length);
+    const allColors = [...new Set(parts.flatMap(p => p.colors))];
+    // 主色是推測的（文字通常沒說哪個面積最大），信心標「低」，請你確認
+    const palette = { main: big.length ? big[0].colors[0] : (allColors[0] || ''), secondary: allColors.filter(c => c !== (big.length ? big[0].colors[0] : allColors[0])).slice(0, 2), accent: [], conf: 'low' };
+    if(/低彩|大地|莫蘭迪|灰階|無彩/.test(t)) palette.chroma = '低'; else if(/亮色|鮮豔|高彩/.test(t)) palette.chroma = '高';
+    if(/暖色|大地色/.test(t)) palette.temp = '暖'; else if(/冷色/.test(t)) palette.temp = '冷';
+    const proportion = {};
+    INSP_RATIO.forEach(r => { if(t.includes(r)) proportion.ratio = r; });
+    if(/上短下長|短版上衣.*高腰|高腰/.test(t) && !proportion.ratio) proportion.ratio = '上短下長';
+    const sh = parts.find(p => p.role === 'shoes');
+    if(sh && sh.shoeVolume) proportion.shoeVolume = sh.shoeVolume;
+    const scope = parts.length >= 3 ? 'full' : parts.length === 2 ? 'topBottom' : parts.length === 1 ? 'item' : (allColors.length ? 'color' : 'full');
+    return normalizeInspiration({
+      name: t.replace(/\s+/g, ' ').slice(0, 18), source: 'text', note: t, scope,
+      style: { main: sty[0] || '', second: sty[1] || '' }, parts, proportion, palette, layering,
+    });
+  }
+
+  // ---- 給 Claude 的拆解說明（複製後連同照片一起傳，回來的靈感碼貼進來）----
+  function inspPromptText(){
+    return [
+      '請把這張穿搭照片（或文字描述）拆解成「白日衣衫盡」的靈感碼。規則：',
+      '1. 只寫照片看得到的；看不出來的值留空，conf 標 "unknown"；大概看得出來標 "low"；清楚可見標 "sure"。',
+      '2. 材質、品牌、確切版型名稱預設未知，除非非常明顯。被裁切或遮住的部位不要建立，改列在 outOfFrame。',
+      '3. 值只能用下列選項：',
+      `   部位 role：${INSP_ROLES.map(r => r.value + '=' + r.label).join('、')}`,
+      `   類別 category：${[...new Set(Object.values(INSP_ROLE_CATS).flat())].join('、')}`,
+      `   服裝類型 garmentType：${SINGLE_ATTRS.find(a => a.key === 'garmentType').opts.join('、')}`,
+      '   版型 fit：合身、標準、寬鬆、Oversized；輪廓 silhouette：直筒、繭型、A字、H型、錐形、Boxy；衣長／褲長 garmentLen：短版、一般、長版；鞋型份量 shoeVolume：精簡、適中、厚重',
+      `   顏色：${colorFamilies().map(c => c.name).join('、')}`,
+      `   風格：${styleOptions().join('、')}`,
+      `   範圍 scope：${INSP_SCOPES.map(s => s.value + '=' + s.label).join('、')}`,
+      `   比例 ratio：${INSP_RATIO.join('、')}；topVsBottom：${INSP_TVB.join('、')}`,
+      `   配色 lightness：${INSP_LIGHT.join('、')}；chroma：${INSP_CHROMA.join('、')}；temp：${INSP_TEMP.join('、')}`,
+      `   層次 how：${INSP_HOW.join('、')}`,
+      '4. 主角單品 key 設 true。回覆只要一段，以 ' + INSP_CODE_TAG + ' 開頭，後面接 JSON：',
+      INSP_CODE_TAG + ' {"name":"","scope":"full","source":"photo","style":{"main":"","second":"","conf":"sure"},"parts":[{"role":"base","category":"","garmentType":[],"colors":[],"fit":"","silhouette":"","garmentLen":"","materials":[],"styles":[],"key":false,"conf":{"category":"sure","colors":"sure","fit":"low","silhouette":"low","garmentLen":"low","materials":"unknown"}}],"outOfFrame":[],"proportion":{"ratio":"","topVsBottom":"","shoeVolume":"","conf":"low"},"palette":{"main":"","secondary":[],"accent":[],"lightness":"","chroma":"","temp":"","conf":"sure"},"layering":[{"role":"outer","how":"敞開"}],"note":""}',
+    ].join('\n');
+  }
+
+  // ---- 靈感分頁：列表、篩選 ----
+  let inspFilter = 'all';
+  let inspQueue = [];   // 一次貼多筆靈感碼時，逐筆確認
+  const inspScopeLabel = v => (INSP_SCOPES.find(s => s.value === v) || INSP_SCOPES[0]).label;
+  function inspColorsOf(insp){
+    const p = insp.palette;
+    const list = [p.main, ...p.secondary, ...p.accent].filter(Boolean);
+    return list.length ? [...new Set(list)] : [...new Set(insp.parts.flatMap(x => x.colors))].slice(0, 5);
+  }
+  function inspPartLine(p){
+    const bits = [];
+    if(p.colors.length) bits.push(p.colors.join('／'));
+    if(p.fit) bits.push(p.fit);
+    if(p.silhouette) bits.push(p.silhouette);
+    if(p.garmentLen && p.garmentLen !== '一般') bits.push(p.garmentLen);
+    bits.push(p.garmentType[0] || p.category || '');
+    return bits.filter(Boolean).join(' ') || '（細節未知）';
+  }
+  function renderInspList(){
+    const box = document.getElementById('inspList');
+    if(!box) return;
+    const filters = [{ v: 'all', l: '全部' }, { v: 'fav', l: '★ 收藏' }, { v: 'love', l: '♥ 最愛' }, ...INSP_SCOPES.map(s => ({ v: 'scope:' + s.value, l: s.label }))]
+      .filter(f => f.v === 'all' || f.v === 'fav' || f.v === 'love' || inspirations.some(x => 'scope:' + x.scope === f.v));
+    document.getElementById('inspFilters').innerHTML = inspirations.length ? filters.map(f => `<button type="button" class="inspFilter btn-press px-3 rounded-full text-xs shrink-0" data-v="${f.v}" style="min-height:2.25rem;${inspFilter === f.v ? 'background:var(--thread);color:var(--ink);font-weight:600;' : 'background:rgba(244,239,227,0.08);color:rgba(244,239,227,0.75);'}">${escapeHtml(f.l)}</button>`).join('') : '';
+    document.querySelectorAll('.inspFilter').forEach(b => b.addEventListener('click', () => { inspFilter = b.dataset.v; renderInspList(); }));
+    const shown = inspirations.filter(x => inspFilter === 'all' || (inspFilter === 'fav' && x.fav !== 'none') || (inspFilter === 'love' && x.fav === 'love') || inspFilter === 'scope:' + x.scope)
+      .slice().sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+    if(!inspirations.length){
+      box.innerHTML = `<div class="p-5 rounded-lg text-xs leading-relaxed text-center" style="background:rgba(244,239,227,0.05); color:rgba(244,239,227,0.7);">還沒有靈感。<br>把喜歡的穿搭照片傳給 Claude 拆成靈感碼貼進來，或直接用文字描述。</div>`;
+      return;
+    }
+    if(!shown.length){ box.innerHTML = `<p class="text-xs text-center py-6" style="color:rgba(244,239,227,0.55);">這個分類沒有靈感</p>`; return; }
+    box.innerHTML = shown.map(x => {
+      const favIcon = x.fav === 'love' ? '♥' : x.fav === 'fav' ? '★' : '☆';
+      const styles = [x.style.main, x.style.second].filter(Boolean);
+      const lines = x.parts.slice(0, 4).map(p => `<span class="opacity-50">${INSP_ROLE_LABEL[p.role]}</span> ${escapeHtml(inspPartLine(p))}`).join('<br>');
+      return `<div class="tag-card stitch-edge p-4 rise-in" style="position:relative;">
+        <div class="flex items-start gap-2">
+          <button type="button" class="inspOpen text-left flex-1 min-w-0" data-id="${escapeHtml(x.id)}" style="background:none;border:none;padding:0;color:inherit;">
+            <p class="font-display text-sm leading-snug" style="word-break:break-word;">${escapeHtml(x.name)}</p>
+            <p class="text-[11px] opacity-60 mt-0.5">${escapeHtml(inspScopeLabel(x.scope))}・${escapeHtml((x.createdAt || '').slice(0, 10))}${x.source === 'photo' ? '・照片' : '・文字'}</p>
+          </button>
+          <button type="button" class="inspFav btn-press w-11 h-11 rounded-full text-lg shrink-0" data-id="${escapeHtml(x.id)}" aria-label="收藏" style="background:rgba(15,27,45,0.06); color:${x.fav === 'none' ? 'rgba(15,27,45,0.45)' : 'var(--rust)'};">${favIcon}</button>
+        </div>
+        <button type="button" class="inspOpen text-left w-full mt-2" data-id="${escapeHtml(x.id)}" style="background:none;border:none;padding:0;color:inherit;">
+          <div class="flex flex-wrap items-center gap-1.5 mb-1.5">${styles.map(s => `<span class="text-[11px] px-2 py-0.5 rounded-full" style="background:rgba(15,27,45,0.07);">${escapeHtml(s)}</span>`).join('')}${inspColorsOf(x).map(c => colorDotHtml(c, 14)).join('')}</div>
+          ${lines ? `<p class="text-xs leading-relaxed">${lines}</p>` : ''}
+        </button>
+      </div>`;
+    }).join('');
+    box.querySelectorAll('.inspOpen').forEach(b => b.addEventListener('click', () => openInspView(b.dataset.id)));
+    box.querySelectorAll('.inspFav').forEach(b => b.addEventListener('click', () => cycleInspFav(b.dataset.id)));
+  }
+  // 收藏切換：未收藏 → 收藏 → 最愛 → 未收藏
+  function cycleInspFav(id){
+    const x = inspirations.find(i => i.id === id);
+    if(!x) return;
+    x.fav = x.fav === 'none' ? 'fav' : x.fav === 'fav' ? 'love' : 'none';
+    x.updatedAt = new Date().toISOString();
+    saveInspirations();
+    renderInspList();
+    showToast(x.fav === 'love' ? '設為最愛' : x.fav === 'fav' ? '已收藏' : '取消收藏');
+  }
+  function setOutfitMode(mode){
+    const insp = mode === 'insp';
+    document.getElementById('otAutoPane').classList.toggle('hidden', insp);
+    document.getElementById('otInspPane').classList.toggle('hidden', !insp);
+    document.querySelectorAll('.otModeBtn').forEach(b => {
+      const on = b.dataset.mode === mode;
+      b.style.background = on ? 'var(--thread)' : 'transparent';
+      b.style.color = on ? 'var(--ink)' : 'rgba(244,239,227,0.7)';
+      b.style.fontWeight = on ? '600' : '400';
+      b.setAttribute('aria-selected', on ? 'true' : 'false');
+    });
+    try{ localStorage.setItem('outfitMode', mode); }catch(e){}
+    if(insp) renderInspList();
+  }
+
+  // ---- 查看 ----
+  function inspConfTag(c){
+    if(c === 'sure') return '';
+    return `<span class="text-[10px] px-1.5 py-0.5 rounded ml-1" style="background:${c === 'low' ? 'rgba(201,162,39,0.25)' : 'rgba(15,27,45,0.08)'};">${INSP_CONF_LABEL[c]}</span>`;
+  }
+  function openInspView(id){
+    const x = inspirations.find(i => i.id === id);
+    if(!x) return;
+    const row = (k, v) => `<div class="flex gap-2 py-1.5 text-xs" style="border-bottom:1px dashed rgba(15,27,45,0.12);"><span class="opacity-55 shrink-0" style="width:4.2rem;">${k}</span><span class="flex-1 min-w-0" style="word-break:break-word;">${v}</span></div>`;
+    const unk = '<span class="opacity-40">未知</span>';
+    const partHtml = x.parts.length ? x.parts.map(p => {
+      const c = p.conf;
+      const f = (v, k) => v ? escapeHtml(v) + inspConfTag(c[k]) : unk;
+      return `<div class="p-2.5 rounded-lg mb-2" style="background:rgba(15,27,45,0.04);">
+        <p class="text-xs font-semibold mb-1">${INSP_ROLE_LABEL[p.role]}${p.key ? '<span class="ml-1 text-[10px] px-1.5 py-0.5 rounded" style="background:var(--thread);">主角</span>' : ''}</p>
+        <p class="text-xs leading-relaxed">類型：${f([p.category, p.garmentType.join('／')].filter(Boolean).join('・'), 'category')}<br>
+        顏色：${p.colors.length ? p.colors.map(cn => colorDotHtml(cn, 11) + ' ' + escapeHtml(cn)).join('、') + inspConfTag(c.colors) : unk}<br>
+        版型：${f(p.fit, 'fit')}　輪廓：${f(p.silhouette, 'silhouette')}　長度：${f(p.garmentLen, 'garmentLen')}<br>
+        材質：${p.materials.length ? escapeHtml(p.materials.join('、')) + inspConfTag(c.materials) : unk}${p.role === 'shoes' ? `　鞋型份量：${p.shoeVolume ? escapeHtml(p.shoeVolume) : unk}` : ''}${p.note ? `<br>備註：${escapeHtml(p.note)}` : ''}</p>
+      </div>`;
+    }).join('') : '<p class="text-xs opacity-50 mb-2">沒有指定單品（局部靈感）</p>';
+    const pa = x.palette, pr = x.proportion;
+    detailModalContent.innerHTML = `
+      <div class="tag-hole"></div>
+      <p class="font-display text-xs tracking-widest mb-1" style="color:var(--rust);">靈感</p>
+      <p class="font-display text-lg leading-snug mb-1" style="word-break:break-word;">${escapeHtml(x.name)}</p>
+      <p class="text-[11px] opacity-60 mb-3">${escapeHtml(inspScopeLabel(x.scope))}・${x.source === 'photo' ? '照片拆解' : '文字描述'}・建立 ${escapeHtml((x.createdAt || '').slice(0, 10))}${x.fav !== 'none' ? '・' + (x.fav === 'love' ? '♥ 最愛' : '★ 收藏') : ''}</p>
+      <p class="text-[11px] font-semibold mb-1 opacity-70">風格</p>
+      ${row('主／次', x.style.main ? escapeHtml(x.style.main) + (x.style.second ? '／' + escapeHtml(x.style.second) : '') + inspConfTag(x.style.conf) : unk)}
+      <p class="text-[11px] font-semibold mt-3 mb-1 opacity-70">單品（類型、輪廓）</p>
+      ${partHtml}
+      ${x.outOfFrame.length ? `<p class="text-[11px] opacity-60 mb-2">畫面外（不列入）：${x.outOfFrame.map(r => INSP_ROLE_LABEL[r]).join('、')}</p>` : ''}
+      <p class="text-[11px] font-semibold mt-3 mb-1 opacity-70">比例</p>
+      ${row('上下比例', pr.ratio ? escapeHtml(pr.ratio) + inspConfTag(pr.conf) : unk)}
+      ${row('寬窄', pr.topVsBottom ? escapeHtml(pr.topVsBottom) + inspConfTag(pr.conf) : unk)}
+      ${row('鞋子份量', pr.shoeVolume ? escapeHtml(pr.shoeVolume) + inspConfTag(pr.conf) : unk)}
+      <p class="text-[11px] font-semibold mt-3 mb-1 opacity-70">配色</p>
+      ${row('主色', pa.main ? colorDotHtml(pa.main, 11) + ' ' + escapeHtml(pa.main) + inspConfTag(pa.conf) : unk)}
+      ${row('輔色', pa.secondary.length ? pa.secondary.map(c => colorDotHtml(c, 11) + ' ' + escapeHtml(c)).join('、') : unk)}
+      ${row('點綴色', pa.accent.length ? pa.accent.map(c => colorDotHtml(c, 11) + ' ' + escapeHtml(c)).join('、') : '<span class="opacity-40">無</span>')}
+      ${row('明度／彩度／冷暖', [pa.lightness, pa.chroma && '彩度' + pa.chroma, pa.temp].filter(Boolean).map(escapeHtml).join('・') || unk)}
+      <p class="text-[11px] font-semibold mt-3 mb-1 opacity-70">層次</p>
+      ${x.layering.length ? x.layering.map(l => row(INSP_ROLE_LABEL[l.role], escapeHtml(l.how || '—'))).join('') : row('穿法', unk)}
+      ${x.note ? `<p class="text-[11px] font-semibold mt-3 mb-1 opacity-70">備註</p><p class="text-xs leading-relaxed mb-1" style="word-break:break-word;">${escapeHtml(x.note)}</p>` : ''}
+      <div class="grid grid-cols-2 gap-2 mt-5">
+        <button id="inspViewEdit" type="button" class="btn-press py-3 rounded-lg font-display text-sm" style="background:var(--thread); color:var(--ink);">編輯</button>
+        <button id="inspViewFav" type="button" class="btn-press py-3 rounded-lg font-display text-sm" style="background:rgba(15,27,45,0.08); color:var(--ink);">${x.fav === 'none' ? '☆ 收藏' : x.fav === 'fav' ? '★ 設為最愛' : '♥ 取消收藏'}</button>
+        <button id="inspViewDel" type="button" class="btn-press py-3 rounded-lg font-display text-sm" style="background:rgba(176,74,47,0.12); color:var(--rust);">刪除</button>
+        <button id="inspViewClose" type="button" class="btn-press py-3 rounded-lg font-display text-sm" style="background:var(--ink); color:var(--paper);">關閉</button>
+      </div>`;
+    detailModal.classList.remove('hidden');
+    document.getElementById('inspViewClose').addEventListener('click', closeDetail);
+    document.getElementById('inspViewEdit').addEventListener('click', () => openInspEditor(x, { mode: 'edit' }));
+    document.getElementById('inspViewFav').addEventListener('click', () => { cycleInspFav(x.id); openInspView(x.id); });
+    document.getElementById('inspViewDel').addEventListener('click', () => {
+      if(!confirm(`要刪除「${x.name}」這筆靈感嗎？刪除後無法復原。`)) return;
+      inspirations = inspirations.filter(i => i.id !== x.id);
+      saveInspirations();
+      closeDetail();
+      renderInspList();
+      showToast('已刪除');
+    });
+  }
+
+  // ---- 新增：貼上靈感碼／文字描述 ----
+  function openInspAdd(){
+    detailModalContent.innerHTML = `
+      <div class="tag-hole"></div>
+      <p class="font-display text-xs tracking-widest mb-1" style="color:var(--rust);">新增靈感</p>
+      <p class="text-xs opacity-60 mb-4 leading-relaxed">只存拆解後的資料，不存照片。不管用哪種方式，都會先讓你確認、修改後才儲存。</p>
+
+      <p class="text-xs font-medium mb-1.5">① 照片：請 Claude 拆解成靈感碼後貼上</p>
+      <details class="mb-2 text-xs leading-relaxed">
+        <summary class="cursor-pointer opacity-70" style="min-height:2rem;">怎麼取得靈感碼？</summary>
+        <p class="mt-1.5 opacity-75">把穿搭照片傳給 Claude，附上下面這段說明（按「複製說明」），Claude 會回一段以 ${INSP_CODE_TAG} 開頭的文字，整段複製貼到下面。</p>
+        <button id="inspCopyPrompt" type="button" class="btn-press w-full mt-2 py-2.5 rounded-lg text-xs" style="background:rgba(15,27,45,0.08); color:var(--ink);">📋 複製給 Claude 的說明</button>
+      </details>
+      <textarea id="inspCodeText" rows="4" placeholder="貼上 ${INSP_CODE_TAG} 開頭的靈感碼…" class="w-full mb-2 px-3 py-2 rounded-lg text-xs font-mono" style="background:#fff;color:var(--ink);border:1px solid rgba(15,27,45,0.15);"></textarea>
+      <button id="inspCodeBtn" type="button" class="btn-press w-full py-3 rounded-lg text-sm font-display tracking-wide mb-5" style="background:var(--thread); color:var(--ink);">讀取靈感碼 → 確認</button>
+
+      <div class="stitch-line mb-5"></div>
+
+      <p class="text-xs font-medium mb-1.5">② 文字描述（在這裡直接拆解）</p>
+      <textarea id="inspDescText" rows="3" placeholder="例如：寬鬆白色 T恤、黑色寬直筒長褲、厚底球鞋，極簡日系，上短下長" class="w-full mb-2 px-3 py-2 rounded-lg text-sm" style="background:#fff;color:var(--ink);border:1px solid rgba(15,27,45,0.15);"></textarea>
+      <button id="inspDescBtn" type="button" class="btn-press w-full py-3 rounded-lg text-sm font-display tracking-wide mb-2" style="background:var(--thread); color:var(--ink);">拆解文字 → 確認</button>
+      <button id="inspBlankBtn" type="button" class="btn-press w-full py-2.5 rounded-lg text-xs mb-3" style="background:rgba(15,27,45,0.06); color:var(--ink);">或從空白開始手動填</button>
+      <p id="inspAddMsg" class="text-xs mb-2 hidden" style="color:var(--rust);"></p>
+      <button id="inspAddClose" type="button" class="btn-press w-full py-3 rounded-lg font-display tracking-wide text-sm" style="background:var(--ink); color:var(--paper);">關閉</button>`;
+    detailModal.classList.remove('hidden');
+    const msg = t => { const m = document.getElementById('inspAddMsg'); m.textContent = t; m.classList.remove('hidden'); };
+    document.getElementById('inspAddClose').addEventListener('click', closeDetail);
+    document.getElementById('inspCopyPrompt').addEventListener('click', async () => {
+      const txt = inspPromptText();
+      let ok = false;
+      try{ if(navigator.clipboard && navigator.clipboard.writeText){ await navigator.clipboard.writeText(txt); ok = true; } }catch(e){}
+      if(!ok){ const ta = document.getElementById('inspCodeText'); ta.value = txt; ta.select(); }
+      showToast(ok ? '已複製說明，連同照片傳給 Claude' : '說明已放進輸入框，請手動複製');
+    });
+    document.getElementById('inspCodeBtn').addEventListener('click', () => {
+      const r = parseInspirationCode(document.getElementById('inspCodeText').value);
+      if(r.error){ msg(r.error); return; }
+      inspQueue = r.list.slice(1);
+      openInspEditor(r.list[0], { mode: 'new' });
+    });
+    document.getElementById('inspDescBtn').addEventListener('click', () => {
+      const t = document.getElementById('inspDescText').value.trim();
+      if(!t){ msg('請先輸入文字描述'); return; }
+      inspQueue = [];
+      openInspEditor(parseInspirationText(t), { mode: 'new' });
+    });
+    document.getElementById('inspBlankBtn').addEventListener('click', () => { inspQueue = []; openInspEditor(normalizeInspiration({ name: '', source: 'text' }), { mode: 'new' }); });
+  }
+
+  // ---- 確認／編輯畫面：六個維度逐項顯示，每項可改、可標信心；按儲存才寫入 ----
+  function openInspEditor(src, opt){
+    const isNew = opt && opt.mode === 'new';
+    const d = JSON.parse(JSON.stringify(normalizeInspiration(src)));   // 編輯用的草稿，按儲存前不動到正式資料
+    if(isNew && d.name === '未命名靈感') d.name = '';
+    const inputStyle = 'background:#fff;color:var(--ink);border:1px solid rgba(15,27,45,0.15);';
+    const sel = (cls, val, opts, attrs) => `<select class="${cls} w-full px-2 py-2 rounded-lg text-sm" ${attrs || ''} style="${inputStyle} min-height:2.5rem;"><option value="">未知</option>${opts.map(o => { const v = typeof o === 'string' ? o : o.value; const l = typeof o === 'string' ? o : o.label; return `<option value="${escapeHtml(v)}"${v === val ? ' selected' : ''}>${escapeHtml(l)}</option>`; }).join('')}</select>`;
+    const confBtn = (path, val) => `<button type="button" class="inspConf btn-press shrink-0 px-2 rounded-full text-[11px]" data-path="${path}" style="min-height:2.25rem; min-width:3.6rem; ${val === 'sure' ? 'background:rgba(122,150,110,0.25);' : val === 'low' ? 'background:rgba(201,162,39,0.3);' : 'background:rgba(15,27,45,0.08);'}">${INSP_CONF_LABEL[val]}</button>`;
+    const field = (label, inner, conf) => `<div class="mb-2"><p class="text-[11px] opacity-60 mb-1">${label}</p><div class="flex items-center gap-1.5"><div class="flex-1 min-w-0">${inner}</div>${conf || ''}</div></div>`;
+    const sec = (title, body, open) => `<details class="fsec"${open ? ' open' : ''}><summary><span class="fsec-title">${title}</span><span class="fsec-chev">▸</span></summary><div class="fsec-body">${body}</div></details>`;
+    const getPath = path => path.split('.').reduce((o, k) => o && o[k], d);
+    const setPath = (path, v) => { const ks = path.split('.'); const last = ks.pop(); const o = ks.reduce((a, k) => a[k], d); o[last] = v; };
+    function render(){
+      const silFor = role => role === 'bottom' ? SIL_OPTIONS.lower : ['outer', 'mid', 'base', 'inner'].includes(role) ? SIL_OPTIONS.upper : silOptionsFor('any');
+      const partsHtml = d.parts.map((p, i) => {
+        const cats = [...new Set([...(INSP_ROLE_CATS[p.role] || []), ...(p.category ? [p.category] : [])])];
+        const upper = ['outer', 'mid', 'base', 'inner'].includes(p.role);
+        return `<div class="p-3 rounded-lg mb-2" style="background:rgba(15,27,45,0.04);">
+          <div class="flex items-center gap-2 mb-2">
+            <div class="flex-1">${sel('inspPartRole', p.role, INSP_ROLES, `data-i="${i}"`).replace('<option value="">未知</option>', '')}</div>
+            <label class="flex items-center gap-1 text-xs shrink-0" style="min-height:2.5rem;"><input type="checkbox" class="inspPartKey" data-i="${i}"${p.key ? ' checked' : ''} style="width:18px;height:18px;"> 主角</label>
+            <button type="button" class="inspPartDel btn-press w-10 h-10 rounded-full shrink-0" data-i="${i}" aria-label="刪除部位" style="background:rgba(176,74,47,0.1); color:var(--rust);">✕</button>
+          </div>
+          ${field('類別', sel('inspF', p.category, cats, `data-path="parts.${i}.category"`), confBtn(`parts.${i}.conf.category`, p.conf.category))}
+          ${upper ? field('服裝類型', sel('inspF', p.garmentType[0] || '', SINGLE_ATTRS.find(a => a.key === 'garmentType').opts, `data-path="parts.${i}.garmentType" data-arr="1"`)) : ''}
+          <div class="mb-2"><div class="flex items-center justify-between mb-1"><p class="text-[11px] opacity-60">顏色（第一個是主色）</p>${confBtn(`parts.${i}.conf.colors`, p.conf.colors)}</div><div id="inspPartColors${i}" class="flex flex-wrap gap-1.5"></div></div>
+          ${field('版型', sel('inspF', p.fit, ['合身', '標準', '寬鬆', 'Oversized'], `data-path="parts.${i}.fit"`), confBtn(`parts.${i}.conf.fit`, p.conf.fit))}
+          ${p.role !== 'shoes' && p.role !== 'bag' && p.role !== 'hat' && p.role !== 'socks' ? field('輪廓', sel('inspF', p.silhouette, silFor(p.role), `data-path="parts.${i}.silhouette"`), confBtn(`parts.${i}.conf.silhouette`, p.conf.silhouette)) : ''}
+          ${upper || p.role === 'bottom' ? field(p.role === 'bottom' ? '褲長' : '衣長', sel('inspF', p.garmentLen, ['短版', '一般', '長版'], `data-path="parts.${i}.garmentLen"`), confBtn(`parts.${i}.conf.garmentLen`, p.conf.garmentLen)) : ''}
+          ${p.role === 'shoes' ? field('鞋型份量', sel('inspF', p.shoeVolume, ['精簡', '適中', '厚重'], `data-path="parts.${i}.shoeVolume"`)) : ''}
+          <div class="mb-1"><div class="flex items-center justify-between mb-1"><p class="text-[11px] opacity-60">材質（看不出來就留空）</p>${confBtn(`parts.${i}.conf.materials`, p.conf.materials)}</div><div id="inspPartMats${i}" class="flex flex-wrap gap-1.5"></div></div>
+        </div>`;
+      }).join('');
+      const usedRoles = new Set(d.parts.map(p => p.role));
+      const addRoles = INSP_ROLES.filter(r => !usedRoles.has(r.value));
+      const layerHtml = d.layering.map((l, i) => `<div class="flex items-center gap-1.5 mb-1.5">
+          <div style="width:5.5rem;" class="shrink-0">${sel('inspF', l.role, INSP_ROLES, `data-path="layering.${i}.role"`).replace('<option value="">未知</option>', '')}</div>
+          <input class="inspF flex-1 min-w-0 px-2 py-2 rounded-lg text-sm" data-path="layering.${i}.how" list="inspHowList" value="${escapeHtml(l.how)}" placeholder="穿法" style="${inputStyle} min-height:2.5rem;">
+          <button type="button" class="inspLayerDel btn-press w-10 h-10 rounded-full shrink-0" data-i="${i}" aria-label="刪除" style="background:rgba(176,74,47,0.1); color:var(--rust);">✕</button>
+        </div>`).join('');
+      detailModalContent.innerHTML = `
+        <div class="tag-hole"></div>
+        <p class="font-display text-xs tracking-widest mb-1" style="color:var(--rust);">${isNew ? '確認拆解結果' : '編輯靈感'}</p>
+        <p class="text-[11px] opacity-60 mb-3 leading-relaxed">${isNew ? '請逐項確認；看不出來的保持「未知」，不要硬填。按「確認儲存」後才會存下來。' : '修改後按儲存。'}${inspQueue.length ? `（後面還有 ${inspQueue.length} 筆待確認）` : ''}</p>
+        <datalist id="inspHowList">${INSP_HOW.map(h => `<option value="${h}">`).join('')}</datalist>
+        ${sec('基本', `
+          ${field('名稱', `<input class="inspF w-full px-3 py-2 rounded-lg text-sm" data-path="name" value="${escapeHtml(d.name)}" placeholder="例如：寬鬆白 Tee＋黑寬褲" style="${inputStyle} min-height:2.5rem;">`)}
+          ${field('範圍（整套或局部）', sel('inspF', d.scope, INSP_SCOPES, 'data-path="scope"').replace('<option value="">未知</option>', ''))}
+          ${field('收藏', sel('inspF', d.fav, INSP_FAV, 'data-path="fav"').replace('<option value="">未知</option>', ''))}
+          ${field('備註', `<textarea class="inspF w-full px-3 py-2 rounded-lg text-sm" data-path="note" rows="2" style="${inputStyle}">${escapeHtml(d.note)}</textarea>`)}
+        `, true)}
+        ${sec('風格', `
+          ${field('主風格', sel('inspF', d.style.main, styleOptions(), 'data-path="style.main"'), confBtn('style.conf', d.style.conf))}
+          ${field('次風格', sel('inspF', d.style.second, styleOptions(), 'data-path="style.second"'))}
+        `, true)}
+        ${sec(`單品類型與輪廓（${d.parts.length} 個部位）`, `
+          ${partsHtml || '<p class="text-xs opacity-50 mb-2">還沒有部位。局部靈感（例如只有配色）可以不加。</p>'}
+          ${addRoles.length ? `<div class="flex items-center gap-2 mb-2"><div class="flex-1">${sel('inspAddRole', '', addRoles).replace('<option value="">未知</option>', '<option value="">＋ 加部位…</option>')}</div></div>` : ''}
+          <p class="text-[11px] opacity-60 mb-1 mt-2">畫面外的部位（照片沒拍到，不列入比對）</p>
+          <div id="inspOutFrame" class="flex flex-wrap gap-1.5"></div>
+        `, isNew)}
+        ${sec('比例', `
+          ${field('上下身比例', sel('inspF', d.proportion.ratio, INSP_RATIO, 'data-path="proportion.ratio"'), confBtn('proportion.conf', d.proportion.conf))}
+          ${field('上下身寬窄', sel('inspF', d.proportion.topVsBottom, INSP_TVB, 'data-path="proportion.topVsBottom"'))}
+          ${field('鞋子視覺份量', sel('inspF', d.proportion.shoeVolume, ['精簡', '適中', '厚重'], 'data-path="proportion.shoeVolume"'))}
+        `, isNew)}
+        ${sec('配色', `
+          ${field('主色', sel('inspF', d.palette.main, colorFamilies().map(c => c.name), 'data-path="palette.main"'), confBtn('palette.conf', d.palette.conf))}
+          <p class="text-[11px] opacity-60 mb-1">輔色</p><div id="inspPalSec" class="flex flex-wrap gap-1.5 mb-2"></div>
+          <p class="text-[11px] opacity-60 mb-1">點綴色</p><div id="inspPalAcc" class="flex flex-wrap gap-1.5 mb-2"></div>
+          ${field('明度', sel('inspF', d.palette.lightness, INSP_LIGHT, 'data-path="palette.lightness"'))}
+          <div class="grid grid-cols-2 gap-2">${field('彩度', sel('inspF', d.palette.chroma, INSP_CHROMA, 'data-path="palette.chroma"'))}${field('冷暖', sel('inspF', d.palette.temp, INSP_TEMP, 'data-path="palette.temp"'))}</div>
+        `, isNew)}
+        ${sec('層次與穿法', `
+          ${layerHtml || '<p class="text-xs opacity-50 mb-2">沒有特別的層次穿法</p>'}
+          <button id="inspLayerAdd" type="button" class="btn-press w-full py-2.5 rounded-lg text-xs" style="background:rgba(15,27,45,0.06); color:var(--ink);">＋ 加一條穿法</button>
+        `, isNew)}
+        <p id="inspEdMsg" class="text-xs mt-3 hidden" style="color:var(--rust);"></p>
+        <div class="grid grid-cols-2 gap-2 mt-4">
+          <button id="inspEdCancel" type="button" class="btn-press py-3 rounded-lg font-display text-sm" style="background:rgba(15,27,45,0.08); color:var(--ink);">${isNew && inspQueue.length ? '略過這筆' : '取消'}</button>
+          <button id="inspEdSave" type="button" class="btn-press py-3 rounded-lg font-display text-sm" style="background:var(--thread); color:var(--ink);">${isNew ? '確認儲存' : '儲存'}</button>
+        </div>`;
+      detailModal.classList.remove('hidden');
+      // 顏色／材質用既有的多選標籤（直接改草稿裡的陣列）
+      d.parts.forEach((p, i) => {
+        renderChipPicker('inspPartColors' + i, colorOptions, p.colors, null, { ranked: true, max: 4, onChange: () => { if(p.colors.length && p.conf.colors === 'unknown') { p.conf.colors = 'sure'; render(); } } });
+        renderChipPicker('inspPartMats' + i, () => materialOptionsFor(p.category ? [p.category] : []), p.materials, null, { max: 3, collapse: { n: 8, field: 'materials' }, onChange: () => { if(p.materials.length && p.conf.materials === 'unknown') { p.conf.materials = 'low'; render(); } } });
+      });
+      renderChipPicker('inspOutFrame', INSP_ROLES, d.outOfFrame, null, {});
+      renderChipPicker('inspPalSec', colorOptions, d.palette.secondary, null, { max: 3 });
+      renderChipPicker('inspPalAcc', colorOptions, d.palette.accent, null, { max: 2 });
+      const box = detailModalContent;
+      box.querySelectorAll('.inspF').forEach(el => el.addEventListener('change', () => {
+        const path = el.dataset.path;
+        const v = el.value;
+        setPath(path, el.dataset.arr ? (v ? [v] : []) : v);
+        // 選了值、信心原本是未知 → 改成確定；清成未知 → 信心跟著變未知
+        const m = path.match(/^parts\.(\d+)\.(category|fit|silhouette|garmentLen)$/);
+        if(m){ const c = d.parts[+m[1]].conf; c[m[2]] = v ? (c[m[2]] === 'unknown' ? 'sure' : c[m[2]]) : 'unknown'; render(); }
+        if(path === 'style.main' && v && d.style.conf === 'unknown'){ d.style.conf = 'sure'; render(); }
+        if(path === 'palette.main' && v && d.palette.conf === 'unknown'){ d.palette.conf = 'sure'; render(); }
+        if(path.startsWith('proportion.') && path !== 'proportion.conf' && v && d.proportion.conf === 'unknown'){ d.proportion.conf = 'low'; render(); }
+      }));
+      // 信心：點一下輪流切換 確定 → 低信心 → 未知
+      box.querySelectorAll('.inspConf').forEach(b => b.addEventListener('click', () => {
+        const cur = getPath(b.dataset.path);
+        setPath(b.dataset.path, INSP_CONF[(INSP_CONF.indexOf(cur) + 1) % 3]);
+        render();
+      }));
+      box.querySelectorAll('.inspPartRole').forEach(el => el.addEventListener('change', () => { d.parts[+el.dataset.i].role = el.value; render(); }));
+      box.querySelectorAll('.inspPartKey').forEach(el => el.addEventListener('change', () => { d.parts[+el.dataset.i].key = el.checked; }));
+      box.querySelectorAll('.inspPartDel').forEach(el => el.addEventListener('click', () => { d.parts.splice(+el.dataset.i, 1); render(); }));
+      box.querySelectorAll('.inspLayerDel').forEach(el => el.addEventListener('click', () => { d.layering.splice(+el.dataset.i, 1); render(); }));
+      const addSel = box.querySelector('.inspAddRole');
+      if(addSel) addSel.addEventListener('change', () => {
+        if(!addSel.value) return;
+        const blank = normalizeInspiration({ parts: [{ role: addSel.value }] }).parts[0];
+        d.parts.push(blank);
+        d.outOfFrame = d.outOfFrame.filter(r => r !== addSel.value);
+        render();
+      });
+      document.getElementById('inspLayerAdd').addEventListener('click', () => { d.layering.push({ role: d.parts[0] ? d.parts[0].role : 'outer', how: '' }); render(); });
+      document.getElementById('inspEdCancel').addEventListener('click', () => {
+        if(isNew && inspQueue.length){ openInspEditor(inspQueue.shift(), { mode: 'new' }); return; }
+        if(isNew) closeDetail(); else openInspView(d.id);
+      });
+      document.getElementById('inspEdSave').addEventListener('click', () => {
+        // 收起輸入框的最後修改（iOS 有時沒觸發 change）
+        box.querySelectorAll('input.inspF, textarea.inspF').forEach(el => setPath(el.dataset.path, el.value));
+        if(!String(d.name || '').trim()){
+          const m = document.getElementById('inspEdMsg'); m.textContent = '請幫這筆靈感取個名稱'; m.classList.remove('hidden');
+          const nm = box.querySelector('[data-path="name"]'); if(nm){ nm.closest('details').open = true; nm.focus(); }
+          return;
+        }
+        d.layering = d.layering.filter(l => l.how && l.how.trim());
+        const now = new Date().toISOString();
+        const clean = normalizeInspiration({ ...d, updatedAt: now, createdAt: isNew ? now : d.createdAt });
+        const i = inspirations.findIndex(x => x.id === clean.id);
+        if(i === -1 || isNew){ if(isNew && i !== -1) clean.id = 'insp_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6); inspirations.push(clean); }
+        else inspirations[i] = clean;
+        saveInspirations();
+        renderInspList();
+        if(isNew && inspQueue.length){ showToast('已儲存，接著確認下一筆'); openInspEditor(inspQueue.shift(), { mode: 'new' }); return; }
+        showToast(isNew ? '靈感已儲存' : '已更新');
+        openInspView(clean.id);
+      });
+    }
+    render();
+  }
+
+  function initInspPane(){
+    document.querySelectorAll('.otModeBtn').forEach(b => b.addEventListener('click', () => setOutfitMode(b.dataset.mode)));
+    document.getElementById('inspAddBtn').addEventListener('click', openInspAdd);
+    let mode = 'auto';
+    try{ if(localStorage.getItem('outfitMode') === 'insp') mode = 'insp'; }catch(e){}
+    setOutfitMode(mode);
+  }
+
   function initOutfitPage(){
     buildOutfitChips();
     // 快選兩排：最低（偏冷的幾個）、最高（偏熱的幾個）
@@ -9281,6 +9888,7 @@
   renderMonth();
   { const c1 = migrateLegacyLayer(wardrobe), c2 = migrateRankFlags(wardrobe), c3 = migrateSuitLinks(wardrobe), c4 = migrateNoPair(wardrobe); if(c1 || c2 || c3 || c4) saveWardrobe(wardrobe); }
   initOutfitPage();
+  initInspPane();
   renderScoreSettings();
   renderWishlist();
   renderWardrobe();
