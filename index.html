@@ -573,6 +573,7 @@
         <button id="wardrobeQuickTagBtn" type="button" class="hidden btn-press w-full py-2.5 rounded-lg text-xs font-display tracking-wide" style="background:var(--thread); color:var(--ink);"></button>
         <button id="wardrobeShapeFillBtn" type="button" class="hidden btn-press w-full py-2.5 rounded-lg text-xs font-display tracking-wide" style="background:rgba(244,239,227,0.08); color:var(--paper); border:1px solid rgba(244,239,227,0.18);"></button>
         <button id="wardrobeGarmentBtn" type="button" class="hidden btn-press w-full py-2.5 rounded-lg text-xs font-display tracking-wide" style="background:rgba(244,239,227,0.08); color:var(--paper); border:1px solid rgba(244,239,227,0.18);"></button>
+        <button id="wardrobeLayerFillBtn" type="button" class="hidden btn-press w-full py-2.5 rounded-lg text-xs font-display tracking-wide" style="background:rgba(244,239,227,0.08); color:var(--paper); border:1px solid rgba(244,239,227,0.18);"></button>
         <button id="wardrobeSuggestBtn" type="button" class="hidden btn-press w-full py-2.5 rounded-lg text-xs font-display tracking-wide" style="background:rgba(201,162,39,0.15); color:var(--thread-soft); border:1px solid rgba(201,162,39,0.3);"></button>
         <div class="grid grid-cols-2 gap-2">
           <button id="wardrobeImportBtn" type="button" class="btn-press py-2.5 rounded-lg text-xs font-display tracking-wide" style="background:rgba(244,239,227,0.08); color:var(--paper); border:1px solid rgba(244,239,227,0.18);">📥 從消費紀錄匯入</button>
@@ -754,6 +755,7 @@
             <button id="outfitPrepQuickBtn" type="button" class="btn-press w-full py-3 rounded-lg font-display tracking-wide text-sm" style="background:var(--thread); color:var(--ink);">⚡ 逐件快速標記</button>
             <button id="outfitPrepShapeBtn" type="button" class="btn-press w-full py-3 rounded-lg font-display tracking-wide text-sm" style="background:rgba(244,239,227,0.08); color:var(--paper); border:1px solid rgba(244,239,227,0.18);">👖 補下身與鞋子的版型</button>
             <button id="outfitPrepGarmentBtn" type="button" class="btn-press w-full py-3 rounded-lg font-display tracking-wide text-sm" style="background:rgba(244,239,227,0.08); color:var(--paper); border:1px solid rgba(244,239,227,0.18);">👕 檢查上衣的服裝類型與領型</button>
+            <button id="outfitPrepLayerBtn" type="button" class="btn-press w-full py-3 rounded-lg font-display tracking-wide text-sm" style="background:rgba(244,239,227,0.08); color:var(--paper); border:1px solid rgba(244,239,227,0.18);">🧵 補衣長與質感</button>
             <button id="outfitPrepSuggestBtn" type="button" class="btn-press w-full py-3 rounded-lg font-display tracking-wide text-sm" style="background:rgba(244,239,227,0.08); color:var(--paper); border:1px solid rgba(244,239,227,0.18);">🌡 補上保暖度與機能建議</button>
             <button id="outfitPrepLogBtn" type="button" class="btn-press w-full py-3 rounded-lg font-display tracking-wide text-sm" style="background:rgba(244,239,227,0.08); color:var(--paper); border:1px solid rgba(244,239,227,0.18);">📝 記錄今天的穿搭</button>
           </div>
@@ -3284,10 +3286,11 @@
     return SLOT_LABELS[slotOf(it)];
   }
   function wardrobeShapeLine(it){
-    const bits = SINGLE_ATTRS.filter(a => it[a.key] && a.key !== 'silhouette2' && !a.upper).map(a => a.key === 'silhouette'
+    const bits = SINGLE_ATTRS.filter(a => it[a.key] && a.key !== 'silhouette2' && !a.upper && !a.plain).map(a => a.key === 'silhouette'
       ? `輪廓 ${escapeHtml(it.silhouette)}${it.silhouette2 ? `（次 ${escapeHtml(it.silhouette2)}）` : ''}`
       : `${a.label.replace(/（.*）/, '')} ${escapeHtml(it[a.key])}`);
     if(itemKind(it) === 'shoes' && shoeFreqOf(it) !== null) bits.push(`穿著頻率 ${shoeFreqOf(it)}`);
+    if(listOf(it.finish).length) bits.push(`質感 ${escapeHtml(listOf(it.finish).join('／'))}`);
     if(itemKind(it) === 'apparel' && isUpperSlot(slotOf(it))){
       const gt = garmentTypesOf(it), nk = necklinesOf(it);
       if(gt.length) bits.unshift(`類型 ${escapeHtml(gt.join('／'))}${listOf(it.garmentType).length ? '' : '（自動）'}${nk.length ? `・領型 ${escapeHtml(nk.join('／'))}${listOf(it.neckline).length ? '' : '（自動）'}` : ''}`);
@@ -3337,6 +3340,9 @@
     // 複選：一件可以有多種穿法（例如半拉鍊上衣拉上＝高領、敞開＝半拉鍊），疊穿時任一種合理就成立；排第一個是主要穿法
     { key:'garmentType', label:'服裝類型', opts:['T恤','長袖T','Polo','襯衫','衛衣','帽T','針織衫','開襟衫','背心','機能衫','外套'], upper:true, multi:true },
     { key:'neckline', label:'領型', opts:['圓領','V領','Polo領','襯衫領','高領','連帽','半拉鍊','無領'], upper:true, multi:true },
+    // 質感（選填、可複選）：搭配時判斷異材質與露層用；沒填就從材質推斷，推斷不出來（例如聚酯纖維）就不加分也不扣分
+    // 存成陣列；空陣列＝看過了、沒有特別的質感（逐件「補衣長與質感」就不會再列出）
+    { key:'finish', label:'質感', opts:['光澤','霧面','紋理','挺括','柔軟'], multi:true, plain:true },
   ];
   // 服裝類型／領型：舊資料可能是單一字串（剛加入時是單選），一律轉成陣列讀
   const listOf = v => Array.isArray(v) ? v.filter(Boolean) : (v ? [v] : []);
@@ -3375,7 +3381,7 @@
     if(!o.silhouette && o.silhouette2){ o.silhouette = o.silhouette2; o.silhouette2 = ''; }
     return o;
   }
-  const FEATURE_OPTIONS = ['口袋','抽繩','拼接','假兩件','高領','Logo','拉鍊','鈕扣','鬆緊帶','連帽','反光','開衩','打褶','抓皺','刷破／破壞'];
+  const FEATURE_OPTIONS = ['口袋','抽繩','拼接','假兩件','高領','Logo','拉鍊','鈕扣','鬆緊帶','連帽','反光','開衩','打褶','抓皺','刷破／破壞','落肩'];
   // 拼接（選填，只用於上衣／外套）：花式或顏色只出現在某個部位，例如「黑色素T、前臂拼接橫條紋」的假兩件長袖。
   // 資料：splice = { part: 'forearm' 前臂 | 'sleeve' 整個袖子 | 'hem' 下擺, color?: 顏色名稱, pattern?: 花式 }
   // 只用在卡片與小人圖示，不影響單品本身的主色／花式（自動搭配與評分照舊看主色、花式欄位）
@@ -3488,7 +3494,7 @@
   }
 
   // 還缺哪些欄位（搭配與評分都要用到）：衣物看色系、材質、花式、保暖度、風格；鞋子／包包／飾品看色系、材質、類型（鞋子、包包再加風格）
-  const FIELD_LABEL = { garmentType:'服裝類型', neckline:'領型', fit:'版型', silhouette:'主要輪廓', silhouette2:'次要輪廓', garmentLen:'褲長', presence:'存在感', shoeVolume:'鞋型份量', wearFreq:'穿著頻率', colorCheck:'主色確認', styleCheck:'風格排名', layerCheck:'層次排序', colors:'色系', materials:'材質', patterns:'花式', warmth:'保暖度', slot:'部位', outfitOk:'可否穿搭用', types:'類型', styles:'風格' };
+  const FIELD_LABEL = { garmentType:'服裝類型', neckline:'領型', finish:'質感', fit:'版型', silhouette:'主要輪廓', silhouette2:'次要輪廓', garmentLen:'褲長', presence:'存在感', shoeVolume:'鞋型份量', wearFreq:'穿著頻率', colorCheck:'主色確認', styleCheck:'風格排名', layerCheck:'層次排序', colors:'色系', materials:'材質', patterns:'花式', warmth:'保暖度', slot:'部位', outfitOk:'可否穿搭用', types:'類型', styles:'風格' };
   function quickTagFields(it){
     const kind = itemKind(it);
     const cfg = KIND_CONFIG[kind];
@@ -3520,7 +3526,7 @@
 
   // ---------- 單品種類：衣物／鞋子／包包／飾品，各自有不同的屬性與評分標準 ----------
   const KIND_CONFIG = {
-    apparel: { label:'衣物', unit:'件', fields:['colors','patterns','materials','seasons','styles','warmth','functions','slot','layers','outfitOk','fit','silhouette','silhouette2','garmentLen','features','presence','role','difficulty','garmentType','neckline'], mainSub:true },
+    apparel: { label:'衣物', unit:'件', fields:['colors','patterns','materials','seasons','styles','warmth','functions','slot','layers','outfitOk','fit','silhouette','silhouette2','garmentLen','features','presence','role','difficulty','garmentType','neckline','finish'], mainSub:true },
     shoes:   { label:'鞋子', unit:'雙', fields:['colors','types','materials','styles','functions','shoeVolume','presence','role','difficulty'], mainSub:true, scoreMainSub:true },
     bag:     { label:'包包', unit:'個', fields:['colors','types','materials','styles','features','presence','role','difficulty'], mainSub:true },
     jewelry: { label:'飾品', unit:'件', fields:['colors','types','materials','presence','role','difficulty'], mainSub:true },
@@ -3681,7 +3687,7 @@
 
   // 屬性狀態：表單裡暫存所有可能的欄位；鞋子的色系分成主色（單選）與副色
   function newAttrState(){
-    return { colors:[], colorMain:[], colorSubs:[], patterns:[], materials:[], seasons:[], styles:[], types:[], functions:[], warmth:[], slot:[], layers:[], outfitOk:[], features:[], fit:[], silhouette:[], silhouette2:[], garmentLen:[], presence:[], role:[], difficulty:[], shoeVolume:[], garmentType:[], neckline:[], revColors:[], revPatterns:[], revMaterials:[] };
+    return { colors:[], colorMain:[], colorSubs:[], patterns:[], materials:[], seasons:[], styles:[], types:[], functions:[], warmth:[], slot:[], layers:[], outfitOk:[], features:[], fit:[], silhouette:[], silhouette2:[], garmentLen:[], presence:[], role:[], difficulty:[], shoeVolume:[], garmentType:[], neckline:[], finish:[], revColors:[], revPatterns:[], revMaterials:[] };
   }
   function attrStateFromItem(it){
     const st = newAttrState();
@@ -3704,7 +3710,7 @@
   // cats（選填）：用來判斷「部位指定」與「層次」是否還適用（換了類別就清掉）
   function attrStateToFields(st, kind, cats){
     const cfg = KIND_CONFIG[kind];
-    const f = { colors:[], patterns:[], materials:[], seasons:[], styles:[], types:[], functions:[], warmth:0, slot:'', layers:[], outfitOk:null, features:[], fit:'', silhouette:'', silhouette2:'', garmentLen:'', presence:'', role:'', difficulty:'', shoeVolume:'', garmentType:[], neckline:[] };
+    const f = { colors:[], patterns:[], materials:[], seasons:[], styles:[], types:[], functions:[], warmth:0, slot:'', layers:[], outfitOk:null, features:[], fit:'', silhouette:'', silhouette2:'', garmentLen:'', presence:'', role:'', difficulty:'', shoeVolume:'', garmentType:[], neckline:[], finish:[] };
     if(cfg.fields.includes('colors')){
       f.colors = cfg.mainSub ? [...st.colorMain, ...st.colorSubs.filter(c => !st.colorMain.includes(c))] : [...st.colors];
     }
@@ -3791,7 +3797,7 @@
     const silTag = SIL_GROUP_LABEL[silGroup] ? `・${SIL_GROUP_LABEL[silGroup]}` : '';
     SINGLE_ATTRS.forEach(a => {
       if(!(showWx && wantS(a.key))) return;
-      const lbl = a.sil ? `${a.label.replace(/（.*）/, '')}（單選${silTag}${a.key === 'silhouette2' ? '，選填' : ''}）` : a.label + (a.multi ? '（可複選，排前面的是主要穿法；沒選會依品名自動判斷）' : '（單選）');
+      const lbl = a.sil ? `${a.label.replace(/（.*）/, '')}（單選${silTag}${a.key === 'silhouette2' ? '，選填' : ''}）` : a.label + (a.plain ? '（選填、可複選；沒填會從材質推斷）' : a.multi ? '（可複選，排前面的是主要穿法；沒選會依品名自動判斷）' : '（單選）');
       add('shape', block(lbl, 'Single_' + a.key), a.key);
     });
     if(showWx && wantS('silhouette') && silGroup === 'any') add('shape', `<p class="text-[10px] opacity-50 -mt-1 leading-relaxed">輪廓會依部位顯示：上身（上衣／外套）與下身（褲子）的選項不同</p>`);
@@ -3853,7 +3859,8 @@
         const opts = silOptionsFor(silGroup).filter(v => a.key !== 'silhouette2' || v !== st.silhouette[0]);
         renderSelectPicker(prefix + 'Single_' + a.key, toOptions(opts), st[a.key], { placeholder: a.key === 'silhouette2' ? '沒有（選填）' : '未選', onChange: a.key === 'silhouette' ? rerender : undefined });
       }else{
-        if(a.multi) renderChipPicker(prefix + 'Single_' + a.key, toOptions(a.opts), st[a.key], null, { ranked: true });
+        if(a.plain) renderChipPicker(prefix + 'Single_' + a.key, toOptions(a.opts), st[a.key], null, {});
+        else if(a.multi) renderChipPicker(prefix + 'Single_' + a.key, toOptions(a.opts), st[a.key], null, { ranked: true });
         else renderChipPicker(prefix + 'Single_' + a.key, toOptions(a.opts), st[a.key], null, { single: true, allowClear: true });
       }
     });
@@ -4759,6 +4766,10 @@
     const gBtn = document.getElementById('wardrobeGarmentBtn');
     gBtn.classList.toggle('hidden', gN === 0);
     gBtn.textContent = `👕 檢查上衣的服裝類型與領型（${gN} 件是自動判斷）`;
+    const lN = layerFillQueue('').length;
+    const lBtn = document.getElementById('wardrobeLayerFillBtn');
+    lBtn.classList.toggle('hidden', lN === 0);
+    lBtn.textContent = `🧵 補衣長與質感（${lN} 件還沒看過）`;
     document.getElementById('wardrobeSelectedCount').textContent = wardrobeSelectedIds.size;
     const utBtn = document.getElementById('wardrobeUntaggedToggle');
     utBtn.textContent = wardrobeUntaggedOnly ? '✓ 只看未標記' : '只看未標記';
@@ -5455,6 +5466,33 @@
       .sort((a, b) => (categoriesOf(a)[0] || '').localeCompare(categoriesOf(b)[0] || '') || a.name.localeCompare(b.name));
   }
 
+  // ---------- 補衣長與質感（上衣、外套）----------
+  // 還沒看過質感（finish 不是陣列）的上衣、外套；衣長依品名先建議，質感依材質與品名先建議
+  function layerFillQueue(scope){
+    return ownedItems()
+      .filter(it => itemKind(it) === 'apparel' && isUpperSlot(slotOf(it)) && it.outfitOk !== false && !Array.isArray(it.finish))
+      .filter(it => !scope || (categoriesOf(it)[0] || '其他') === scope)
+      .sort((a, b) => (categoriesOf(a)[0] || '').localeCompare(categoriesOf(b)[0] || '') || a.name.localeCompare(b.name));
+  }
+  function suggestLayerFill(it){
+    const nm = ((it.name || '') + ' ' + (it.notes || '')).toLowerCase();
+    const has = re => re.test(nm);
+    const out = {};
+    if(has(/crop|短版|短身/)) out.garmentLen = '短版';
+    else if(has(/longline|long length|長版|長身|tunic|過臀/)) out.garmentLen = '長版';
+    const fin = new Set();
+    const shine = { sheen: finishAxis({ materials: it.materials }, 'sheen'), rough: finishAxis({ materials: it.materials }, 'rough'), crisp: finishAxis({ materials: it.materials }, 'crisp') };
+    if(shine.sheen === 1 || has(/nylon|尼龍|shell|緞|satin|光澤/)) fin.add('光澤');
+    else if(shine.sheen === 0) fin.add('霧面');
+    if(shine.rough === 1 || has(/waffle|鬆餅|terry|毛圈|rib|羅紋|knit|針織|fleece|刷毛|搖粒|corduroy|燈芯|boucle|圈圈|鋪棉|絎縫|quilt/)) fin.add('紋理');
+    if(shine.crisp === 1 || has(/heavyweight|heavy weight|重磅|厚磅|挺/)) fin.add('挺括');
+    else if(shine.crisp === 0 || has(/drape|垂墜|天絲|莫代爾|modal|lyocell|絲/)) fin.add('柔軟');
+    if(fin.has('光澤') && fin.has('霧面')) fin.delete('霧面');
+    if(fin.has('挺括') && fin.has('柔軟')) fin.delete('柔軟');
+    if(fin.size) out.finish = [...fin];
+    return out;
+  }
+
   // ---------- 補下身與鞋子的版型 ----------
   const SHAPE_FILL_KEYS = {
     bottom: ['fit', 'silhouette', 'silhouette2', 'garmentLen', 'presence'],
@@ -5516,7 +5554,7 @@
     const prevF = JSON.stringify(it.functions || []);
     ['colors', 'patterns', 'materials', 'seasons', 'styles', 'types', 'functions'].forEach(k => { it[k] = f[k]; });
     it.warmth = f.warmth;
-    if(f.features !== undefined){ if(f.features.length) it.features = f.features; else delete it.features; SINGLE_ATTRS.forEach(a => { if(a.multi ? listOf(f[a.key]).length : f[a.key]) it[a.key] = f[a.key]; else delete it[a.key]; }); }
+    if(f.features !== undefined){ if(f.features.length) it.features = f.features; else delete it.features; SINGLE_ATTRS.forEach(a => { if(a.multi ? listOf(f[a.key]).length : f[a.key]) it[a.key] = f[a.key]; else if(a.key === 'finish' && Array.isArray(it.finish)) it.finish = []; else delete it[a.key]; }); }
     if(f.slot) it.slot = f.slot; else delete it.slot;
     if(f.layers && f.layers.length) it.layers = f.layers; else delete it.layers;
     delete it.layer;
@@ -5537,15 +5575,17 @@
   }
   // mode：'' 一般逐件標記；'shape' 只補下身與鞋子的版型、輪廓、褲長、存在感、鞋型份量、穿著頻率
   // mode 'garment'：檢查上衣、外套的服裝類型與領型（先帶入自動判斷的結果）
+  // mode 'layer'：上衣、外套的衣長與質感（層次穿搭的露層、異材質會用到）
   function openQuickTag(mode){
-    const garmentMode = mode === 'garment';
+    const layerMode = mode === 'layer';
+    const garmentMode = mode === 'garment' || layerMode;   // 和「服裝類型」一樣：上衣、外套，依類別分範圍
     const shapeMode = mode === 'shape' || garmentMode;
-    const queueOf = sc => garmentMode ? garmentFillQueue(sc) : shapeMode ? shapeFillQueue(sc) : quickTagQueue(sc);
-    const fillKeys = () => garmentMode ? UPPER_ATTR_KEYS : SHAPE_FILL_KEYS[itemKind(cur) === 'shoes' ? 'shoes' : 'bottom'];
-    const title = garmentMode ? '👕 檢查上衣的服裝類型與領型' : shapeMode ? '👖 補下身與鞋子的版型' : '⚡ 逐件快速標記';
+    const queueOf = sc => layerMode ? layerFillQueue(sc) : garmentMode ? garmentFillQueue(sc) : shapeMode ? shapeFillQueue(sc) : quickTagQueue(sc);
+    const fillKeys = () => layerMode ? ['garmentLen', 'finish', 'features'] : garmentMode ? UPPER_ATTR_KEYS : SHAPE_FILL_KEYS[itemKind(cur) === 'shoes' ? 'shoes' : 'bottom'];
+    const title = layerMode ? '🧵 補衣長與質感' : garmentMode ? '👕 檢查上衣的服裝類型與領型' : shapeMode ? '👖 補下身與鞋子的版型' : '⚡ 逐件快速標記';
     let scope = '';
     let queue = queueOf('').map(it => it.id);
-    if(!queue.length){ showToast(garmentMode ? '上衣的服裝類型與領型都確認過了 🎉' : shapeMode ? '下身與鞋子的版型資料都已備齊 🎉' : '所有單品的資料都已備齊 🎉'); return; }
+    if(!queue.length){ showToast(layerMode ? '上衣、外套的衣長與質感都看過了 🎉' : garmentMode ? '上衣的服裝類型與領型都確認過了 🎉' : shapeMode ? '下身與鞋子的版型資料都已備齊 🎉' : '所有單品的資料都已備齊 🎉'); return; }
     let idx = 0, showAll = false, st = null, fields = [], cur = null, suggested = [], freq = { v: null };
     const savedIds = new Set();
 
@@ -5553,7 +5593,7 @@
       while(idx < queue.length && !wardrobe.find(w => w.id === queue[idx])) idx++;
       cur = idx < queue.length ? wardrobe.find(w => w.id === queue[idx]) : null;
       if(!cur) return;
-      fields = garmentMode ? UPPER_ATTR_KEYS.filter(k => !listOf(cur[k]).length) : shapeMode ? shapeFillFields(cur) : quickTagFields(cur);
+      fields = layerMode ? ['garmentLen', 'finish'].filter(k => k === 'finish' ? !Array.isArray(cur.finish) : !cur[k]) : garmentMode ? UPPER_ATTR_KEYS.filter(k => !listOf(cur[k]).length) : shapeMode ? shapeFillFields(cur) : quickTagFields(cur);
       st = attrStateFromItem(cur);
       suggested = [];
       freq = { v: shoeFreqOf(cur) };
@@ -5564,9 +5604,11 @@
       }
       // 補版型模式：空著的欄位先依品名／類型帶入建議值
       if(shapeMode){
-        const sug = garmentMode ? autoGarment(cur) : suggestShape(cur);
+        const sug = layerMode ? suggestLayerFill(cur) : garmentMode ? autoGarment(cur) : suggestShape(cur);
         Object.keys(sug).forEach(k => {
-          if(st[k] && !st[k].length && listOf(sug[k]).length){ st[k] = [...listOf(sug[k])]; suggested.push(k); }
+          // 衣長：大多數是「一般」，品名看得出短版／長版時改成建議值
+          const lenOverride = layerMode && k === 'garmentLen' && st[k][0] === '一般' && sug[k] !== '一般';
+          if(st[k] && (!st[k].length || lenOverride) && listOf(sug[k]).length){ st[k] = [...listOf(sug[k])]; suggested.push(k); }
         });
       }
     }
@@ -5574,7 +5616,7 @@
       const counts = {};
       queueOf('').forEach(it => { const k = garmentMode ? (categoriesOf(it)[0] || '其他') : shapeMode ? shapeScopeOf(it) : wardrobeGroupKey(it, 'category'); counts[k] = (counts[k] || 0) + 1; });
       const total = Object.values(counts).reduce((a, b) => a + b, 0);
-      return `<option value="">全部（${garmentMode ? '待確認' : '還缺資料'} ${total} 件）</option>` + Object.entries(counts).map(([k, n]) => `<option value="${escapeHtml(k)}" ${k === scope ? 'selected' : ''}>${escapeHtml(k)}（${n}）</option>`).join('');
+      return `<option value="">全部（${garmentMode && !layerMode ? '待確認' : '還缺資料'} ${total} 件）</option>` + Object.entries(counts).map(([k, n]) => `<option value="${escapeHtml(k)}" ${k === scope ? 'selected' : ''}>${escapeHtml(k)}（${n}）</option>`).join('');
     }
     function paintPanel(){
       // 決定「可否穿搭用」之後，同一頁就要能接著指定部位與層次
@@ -5621,7 +5663,8 @@
         <p class="text-base font-semibold mt-3">${escapeHtml(cur.name)}${statusBadge(cur)}</p>
         <p class="text-[11px] font-mono opacity-60 mt-0.5">${escapeHtml(categoriesOf(cur).join('、') || '未分類')}${cur.brand ? ' ・ ' + escapeHtml(cur.brand) : ''}${known.length ? ' ・ 已有：' + escapeHtml(known.join('；')) : ''}</p>
         <p class="text-[11px] mt-0.5" style="color:var(--rust);">${fields.length ? (garmentMode ? '還沒確認：' : '還缺：') + fields.map(k => FIELD_LABEL[k]).join('、') : '資料已完整，可以修改任何欄位'}</p>
-        ${suggested.length ? `<p class="text-[11px] mt-1 leading-relaxed" style="color:#4f6b3f;">💡 已依品名／${garmentMode ? '設計特徵' : '類型'}先帶入建議：${suggested.map(k => `${FIELD_LABEL[k]} ${escapeHtml(st[k].join('／'))}`).join('、')}。沒問題就直接儲存，不對再點掉改掉。</p>` : ''}
+        ${layerMode ? '<p class="text-[11px] mt-1 leading-relaxed opacity-60">衣長：裡面那件比外面長一級，下擺才會露出層次。質感：光澤／霧面、紋理、挺括／柔軟，沒有特別的可以不選直接儲存（之後就不會再列出）。落肩在「設計特徵」。</p>' : ''}
+        ${suggested.length ? `<p class="text-[11px] mt-1 leading-relaxed" style="color:#4f6b3f;">💡 已依品名／${layerMode ? '材質' : garmentMode ? '設計特徵' : '類型'}先帶入建議：${suggested.map(k => `${FIELD_LABEL[k]} ${escapeHtml(st[k].join('／'))}`).join('、')}。沒問題就直接儲存，不對再點掉改掉。</p>` : ''}
         <div id="qtAttr" class="space-y-3 mt-3 text-sm"></div>
         ${shapeMode && !garmentMode ? '<div id="qtFreq" class="rounded-lg p-3 mt-3" style="background:rgba(15,27,45,0.04);"></div>' : ''}
         <label class="flex items-center gap-2 text-xs mt-3 opacity-70"><input id="qtAll" type="checkbox" ${showAll ? 'checked' : ''}> 顯示全部欄位</label>
@@ -5647,7 +5690,9 @@
         if(shapeMode && !showAll){
           // 只寫回版型相關欄位，其他欄位（色系確認、風格排名…）維持原狀
           fillKeys().forEach(k => { if(Array.isArray(f[k]) ? f[k].length : f[k]) cur[k] = f[k]; else delete cur[k]; });
+          if(layerMode) cur.finish = listOf(f.finish);   // 存過＝看過了（空陣列＝沒有特別的質感）
         }else commitAttrFields(cur, f);
+        if(layerMode && showAll) cur.finish = listOf(f.finish);
         if(shapeMode && !garmentMode){
           if(itemKind(cur) === 'shoes' && freq.v !== null) cur.wearFreq = freq.v;
           else if(itemKind(cur) !== 'shoes') delete cur.wearFreq;
@@ -5716,6 +5761,10 @@
     const gBtn = document.getElementById('outfitPrepGarmentBtn');
     gBtn.classList.toggle('hidden', gN === 0);
     gBtn.textContent = `👕 檢查上衣的服裝類型與領型（${gN} 件是自動判斷）`;
+    const lN = layerFillQueue('').length;
+    const lBtn = document.getElementById('outfitPrepLayerBtn');
+    lBtn.classList.toggle('hidden', lN === 0);
+    lBtn.textContent = `🧵 補衣長與質感（${lN} 件還沒看過）`;
     const sN = wardrobeSuggestTargets().length;
     document.getElementById('outfitPrepSuggestBtn').textContent = `🌡 補上保暖度與機能建議（${sN} 件）`;
   }
@@ -5735,6 +5784,8 @@
   document.getElementById('wardrobeShapeFillBtn').addEventListener('click', ()=> openQuickTag('shape'));
   document.getElementById('wardrobeGarmentBtn').addEventListener('click', ()=> openQuickTag('garment'));
   document.getElementById('outfitPrepGarmentBtn').addEventListener('click', ()=> openQuickTag('garment'));
+  document.getElementById('outfitPrepLayerBtn').addEventListener('click', ()=> openQuickTag('layer'));
+  document.getElementById('wardrobeLayerFillBtn').addEventListener('click', ()=> openQuickTag('layer'));
 
   // ---------- 穿搭紀錄 ----------
   const WEAR_CONDITIONS = ['晴', '陰', '下雨', '風大', '很熱', '很冷'];
@@ -7259,7 +7310,8 @@
     if(un === '高領' && O === 'Polo') sp.push('高領穿在 Polo 衫裡');
     // 3. 厚度（外套多半有空間，不比；貼身內著、機能衫、背心保暖但薄，也不比）
     const wu = itemWarmth(under), wo = itemWarmth(over);
-    const thinBase = slotOf(under) === 'base' || ['背心', '機能衫'].includes(U);
+    // 本來就設計成內搭的單品（部位「內著」、類別有「內著」、層次第一個是「內搭」）視為貼身打底，不比厚度
+    const thinBase = slotOf(under) === 'base' || ['背心', '機能衫'].includes(U) || categoriesOf(under).includes('內著') || layersOf(under)[0] === 'inner';
     if(O !== '外套' && !thinBase && wu - wo >= 2) no.push(`裡面的${nu}比外面的${no2}厚很多`);
     else if(wu >= 4 && wo >= 4 && O !== '外套' && !thinBase) sp.push('兩件都偏厚，疊起來比較臃腫');
     // 4. 版型：裡面比外面寬大；兩件寬大的套頭上衣肩袖容易堆積
@@ -7288,7 +7340,7 @@
     if(!it || it.virtual) return 0;
     const f = FIT_VOL[it.fit];
     if(f === undefined) return null;
-    return f + (['Boxy', '繭型'].includes(it.silhouette) ? 0.5 : it.silhouette === '錐形' ? -0.3 : 0);
+    return f + (['Boxy', '繭型'].includes(it.silhouette) ? 0.5 : it.silhouette === '錐形' ? -0.3 : 0) + ((it.features || []).includes('落肩') ? 0.3 : 0);
   }
   // 整套上身：內搭→上身、上身→中層、中層（沒有就上身）→外套
   function wearLogicCheck(parts){
@@ -7337,6 +7389,7 @@
     if(iu && io && Math.abs(iu.l - io.l) >= 0.18) return '明暗';
     const tu = textureOf(u), to = textureOf(o);
     if(tu && to && tu !== 'plain' && to !== 'plain' && tu !== to) return '質感';
+    if(['sheen', 'rough'].some(ax => { const a = finishAxis(u, ax), b = finishAxis(o, ax); return a !== null && b !== null && a !== b; })) return '質感';
     if(iu && io && iu.hueful !== io.hueful) return '顏色';
     return null;
   }
@@ -7551,6 +7604,11 @@
   };
   const FINISH_LABEL = { sheen: '光澤與霧面', rough: '平滑與紋理', crisp: '挺括與柔軟', weight: '厚重與輕薄' };
   function finishAxis(it, ax){
+    const fin = listOf(it.finish);
+    const has = x => fin.includes(x);
+    if(ax === 'sheen' && has('光澤') !== has('霧面')) return has('光澤') ? 1 : 0;
+    if(ax === 'rough' && has('紋理')) return 1;
+    if(ax === 'crisp' && has('挺括') !== has('柔軟')) return has('挺括') ? 1 : 0;
     const m = it.materials || [];
     const d = FINISH_OF[ax];
     if(m.some(x => d.yes.includes(x))) return 1;
@@ -8402,7 +8460,27 @@
     else if(lockedBottoms.length === 1) bottoms = [lockedBottoms[0]];
     if(lockedShoes.length > 1) conflicts.push('一次只能鎖定一雙鞋');
     else if(lockedShoes.length === 1) shoes = [lockedShoes[0]];
-    const lockedLayered = locked.filter(it => slotIs(it, 'top') || slotIs(it, 'outer'));
+    let lockedLayered = locked.filter(it => slotIs(it, 'top') || slotIs(it, 'outer'));
+    // 鎖定一件可內搭的上衣＋另一件只能單穿的上衣：可內搭那件當「內搭」穿在單穿那件裡面，
+    // 不必佔上身／中層／外層的位置（以前只有部位是「內著」的單品鎖定時才會當內搭）
+    let lockedInnerTop = null, innerTopRetry = null;
+    if(!locked.some(it => slotOf(it) === 'base')){
+      const tops = lockedLayered.filter(it => slotIs(it, 'top'));
+      const cands = tops.filter(it => lay(it, 'inner'))
+        .sort((a, b) => (layersOf(b)[0] === 'inner') - (layersOf(a)[0] === 'inner') || itemWarmth(a) - itemWarmth(b));
+      // 照原本的排法（可內搭那件當上身、另一件套外面）組不出來時，會用 _innerTop 重算一次，改成當內搭
+      if(state._innerTop) lockedInnerTop = cands.find(it => it.id === state._innerTop) || null;
+      innerTopRetry = cands.find(x => tops.filter(it => it !== x).length === 1) || null;
+      for(const x of (lockedInnerTop ? [] : cands)){
+        const restTops = tops.filter(it => it !== x);
+        // 其他鎖定的上衣都沒辦法套在它外面（沒勾中層、外層），而且只剩一件上身 → 這件就當內搭
+        if(restTops.length === 1 && !lay(restTops[0], 'mid') && !lay(restTops[0], 'outer') && lay(restTops[0], 'solo')){ lockedInnerTop = x; break; }
+      }
+      if(lockedInnerTop){
+        lockedLayered = lockedLayered.filter(it => it !== lockedInnerTop);
+        bases = bases.filter(it => it !== lockedInnerTop); mids = mids.filter(it => it !== lockedInnerTop); outers = outers.filter(it => it !== lockedInnerTop);
+      }
+    }
     lockedLayered.forEach(it => {
       if(![...bases, ...mids, ...outers].some(x => x.id === it.id)) conflicts.push(`「${it.name}」沒有可用的層次（請到衣櫃設定它是內搭、單穿、中層或外層）`);
     });
@@ -8519,6 +8597,7 @@
       if(finalCands.length && diversifyOutfits([...finalCands].sort((a, b) => b.total - a.total).slice(0, 400), Math.min(6, maxResults || 9), lockedIds).length >= Math.min(6, maxResults || 9)) break;
     }
     if(!finalCands.length){
+      if(!lockedInnerTop && innerTopRetry && !state._innerTop) return generateOutfits({ ...state, _innerTop: innerTopRetry.id }, maxResults, skip);
       return { outfits: [], missing: [], conflicts: ['鎖定的單品沒辦法組成一套（例如只能內搭的單品需要再有中層或外層）'], ctx };
     }
     finalCands.sort((a, b) => b.total - a.total);
@@ -8652,7 +8731,7 @@
 
     // ---- Step 6：配件（適量）＋輸出 ----
     const lockedAcc = locked.filter(it => !['top', 'outer', 'bottom', 'shoes', 'base'].includes(slotOf(it)));
-    const lockedInner = locked.find(it => slotOf(it) === 'base');
+    const lockedInner = locked.find(it => slotOf(it) === 'base') || lockedInnerTop;
     const accUses = {}, innerUses = {}, sockUses = {};
     const buildFinal = (c, acc) => {
       let base = c.parts;
@@ -8701,7 +8780,7 @@
       }
       const o = { parts, list: partsList(parts), total: s.total, comp: s.comp, s, type: c.type, batchRole: c.batchRole, classicFrom: c.classicFrom, classicSwap: c.classicSwap, colorFix: c.colorFix };
       if(c.batchRole === 'explore') o.total += exploreBack(s);   // 探索新組合不扣特殊搭配分、刻意混搭不扣風格衝突分
-      if(s.wl.status === 'no') return null;   // 補上內搭後才變成不合理的，不給
+      if(s.wl.status === 'no'){ if(lockedInner && parts.inner === lockedInner) ctx.lockedInnerNo = s.wl.reasons; return null; }   // 補上內搭後才變成不合理的，不給
       o.report = lookReport(o, ctx);
       o.roleNote = batchRoleNote(o, ctx);
       if(s.fb && s.fb.bad.length){
@@ -8782,6 +8861,9 @@
       if(o && o.accentRoles.length) accentUsed++;
     });
     const finals = results.filter(Boolean);
+    // 鎖定的內搭和鎖定的上身疊不起來：說清楚原因，不要只給空白結果
+    if(!finals.length && lockedInner && ctx.lockedInnerNo)
+      return { outfits: [], missing: [], conflicts: [`「${lockedInner.name}」穿在裡面不合適：${ctx.lockedInnerNo.join('；')}`], ctx };
     ctx.accentInfo = { mode: accentMode, n: ah.n, hit: ah.hit, rate: ah.rate, quota: accentMode === 'habit' ? Math.round(ah.rate * N) : null,
       shown: finals.length, withAccent: finals.filter(o => o.accentRoles.length).length };
     return { outfits: finals, missing: [], conflicts: [], ctx };
@@ -9125,7 +9207,7 @@
   let compatStyle = null;
   const outfitSecOpen = new Set();   // 搭配設定裡展開中的區塊（重畫時保留）
   // 版本標記：確認手機上開的是不是最新版（每次改版更新）
-  const APP_VERSION = '2026-12-03 v42（層次穿搭）';
+  const APP_VERSION = '2026-12-03 v44（質感與衣長）';
   const ACCENT_MODE_INFO = {
     habit: { label: '照我的習慣', desc: '依穿搭紀錄裡有亮色點綴的比例，控制每批出現幾套（預設）' },
     free: { label: '自由搭配', desc: '不限制次數，配色檢查通過就可以用' },
