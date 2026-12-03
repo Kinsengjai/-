@@ -3291,6 +3291,8 @@
       : `${a.label.replace(/（.*）/, '')} ${escapeHtml(it[a.key])}`);
     if(itemKind(it) === 'shoes' && shoeFreqOf(it) !== null) bits.push(`穿著頻率 ${shoeFreqOf(it)}`);
     if(listOf(it.finish).length) bits.push(`質感 ${escapeHtml(listOf(it.finish).join('／'))}`);
+    const szg = sizeGroupOfSlot(slotOf(it));
+    if(szg && it.size){ const sz = SIZE_FIELDS[szg].filter(([k]) => sizeOf(it, k) !== null).map(([k, l]) => `${l}${sizeOf(it, k)}`); if(sz.length) bits.push(`尺寸 ${sz.join('・')}`); }
     if(itemKind(it) === 'apparel' && isUpperSlot(slotOf(it))){
       const gt = garmentTypesOf(it), nk = necklinesOf(it);
       if(gt.length) bits.unshift(`類型 ${escapeHtml(gt.join('／'))}${listOf(it.garmentType).length ? '' : '（自動）'}${nk.length ? `・領型 ${escapeHtml(nk.join('／'))}${listOf(it.neckline).length ? '' : '（自動）'}` : ''}`);
@@ -3344,6 +3346,21 @@
     // 存成陣列；空陣列＝看過了、沒有特別的質感（逐件「補衣長與質感」就不會再列出）
     { key:'finish', label:'質感', opts:['光澤','霧面','紋理','挺括','柔軟'], multi:true, plain:true },
   ];
+  // 實際尺寸（選填，平量、公分）：存在 size，例如 { len: 72, chest: 62 }；可以只填幾項。
+  // 搭配時兩件都有同一項數字才用數字判斷，否則照舊用版型、衣長、落肩推估
+  const SIZE_FIELDS = {
+    upper: [['len', '衣長'], ['shoulder', '肩寬'], ['chest', '胸寬'], ['sleeve', '袖長'], ['sleeveW', '袖寬']],
+    lower: [['len', '褲長'], ['legOpen', '褲口寬'], ['thigh', '大腿寬']],
+  };
+  const SIZE_HINT = { len: '後領中到下擺', shoulder: '肩線到肩線', chest: '腋下平量', sleeve: '肩線到袖口', sleeveW: '腋下袖子平量', legOpen: '褲口平量', thigh: '褲襠下平量' };
+  function sizeGroupOfSlot(slot){ return ['top', 'outer', 'base'].includes(slot) ? 'upper' : slot === 'bottom' ? 'lower' : null; }
+  function sizeOf(it, k){
+    if(!it || it.virtual || !it.size) return null;
+    const v = it.size[k];
+    return typeof v === 'number' && v > 0 ? v : null;
+  }
+  // 兩件都有這項數字才回傳差值（under − over）
+  function sizeDiff(under, over, k){ const a = sizeOf(under, k), b = sizeOf(over, k); return a !== null && b !== null ? a - b : null; }
   // 服裝類型／領型：舊資料可能是單一字串（剛加入時是單選），一律轉成陣列讀
   const listOf = v => Array.isArray(v) ? v.filter(Boolean) : (v ? [v] : []);
   const UPPER_ATTR_KEYS = ['garmentType', 'neckline'];
@@ -3914,6 +3931,14 @@
       </div>
       <!-- 屬性：分區收合 -->
       <div id="wdAttrPanel" class="text-sm"></div>
+      <!-- 實際尺寸：上衣／外套／褲子才顯示 -->
+      <details id="wdSizeSec" class="fsec text-sm" data-sec="size">
+        <summary><span class="fsec-title">尺寸</span><span class="fsec-val" id="wdSizeSum"></span><span class="fsec-chev">▸</span></summary>
+        <div class="fsec-body">
+          <p class="text-[11px] opacity-60 leading-relaxed">選填，平量、公分，可以只填幾項。兩件都有數字時，自動搭配會用數字判斷疊不疊得進去、下擺和袖口會不會露出；沒填就照舊用版型推估。</p>
+          <div id="wdSizeGrid" class="grid grid-cols-2 gap-2"></div>
+        </div>
+      </details>
       <!-- 其他：拼接、套裝、備註、狀態 -->
       <details id="wdOtherSec" class="fsec text-sm" data-sec="other">
         <summary><span class="fsec-title">其他</span><span class="fsec-val" id="wdOtherSum"></span><span class="fsec-chev">▸</span></summary>
@@ -4033,7 +4058,29 @@
     }
     const otherSec = document.getElementById('wdOtherSec');
     ['click', 'change', 'input'].forEach(ev => otherSec.addEventListener(ev, ()=> setTimeout(paintOtherSum, 0)));
-    const refreshWdAttr = () => { renderAttrPanel('wdAttrPanel', 'wd', () => sel.categories, attr, { sections: true }); paintSuit(); paintSplice(); paintFreq(); paintOtherSum(); };
+    // 尺寸：依部位顯示上身或下身的項目；換類別時已填的數字先留著（同名的「衣長／褲長」共用 len）
+    const sizeState = existing && existing.size ? { ...existing.size } : {};
+    const sizeGroup = () => kindOfCategories(sel.categories) === 'apparel' ? sizeGroupOfSlot(slotOfCategories(sel.categories)) : null;
+    function paintSizeSum(){
+      const g = sizeGroup();
+      const bits = g ? SIZE_FIELDS[g].filter(([k]) => sizeState[k] > 0).map(([k, l]) => `${l}${sizeState[k]}`) : [];
+      document.getElementById('wdSizeSum').textContent = bits.length ? bits.join('・') : '未填';
+    }
+    function paintSize(){
+      const g = sizeGroup();
+      document.getElementById('wdSizeSec').style.display = g ? '' : 'none';
+      if(!g) return;
+      const grid = document.getElementById('wdSizeGrid');
+      grid.innerHTML = SIZE_FIELDS[g].map(([k, l]) => `<label class="block"><span class="block text-xs opacity-60 mb-1">${l} <span class="opacity-60">${SIZE_HINT[k] || ''}</span></span>
+        <input type="number" inputmode="decimal" step="0.5" min="0" max="300" data-size="${k}" value="${sizeState[k] > 0 ? sizeState[k] : ''}" placeholder="cm" class="w-full px-3 py-2.5 rounded-lg text-base" style="${inputStyle}"></label>`).join('');
+      grid.querySelectorAll('input[data-size]').forEach(inp => inp.addEventListener('input', ()=>{
+        const v = parseFloat(inp.value);
+        if(v > 0 && v < 300) sizeState[inp.dataset.size] = Math.round(v * 2) / 2; else delete sizeState[inp.dataset.size];
+        paintSizeSum();
+      }));
+      paintSizeSum();
+    }
+    const refreshWdAttr = () => { renderAttrPanel('wdAttrPanel', 'wd', () => sel.categories, attr, { sections: true }); paintSuit(); paintSplice(); paintFreq(); paintSize(); paintOtherSum(); };
     renderTagPicker('wdCategoryPicker', sel.categories, refreshWdAttr);
     renderOriginPicker('wdOriginPicker', origin);
     refreshWdAttr();
@@ -4102,6 +4149,11 @@
         // 穿著頻率：只有鞋子會存；沒設定就不寫這個欄位
         if(kindOfCategories(data.categories) === 'shoes' && freq.v !== null) savedIt.wearFreq = freq.v;
         else delete savedIt.wearFreq;
+        // 尺寸：只存目前部位會用到、而且有填的項目；一項都沒有就不寫這個欄位
+        const sg = sizeGroup();
+        const sizeOut = {};
+        if(sg) SIZE_FIELDS[sg].forEach(([k]) => { if(sizeState[k] > 0) sizeOut[k] = sizeState[k]; });
+        if(Object.keys(sizeOut).length) savedIt.size = sizeOut; else delete savedIt.size;
       }
       saveWardrobe(wardrobe);
       renderWardrobe();
@@ -7204,6 +7256,9 @@
   function upperVolume(it){ return it && it.fit && FIT_VOL[it.fit] !== undefined ? FIT_VOL[it.fit] + (SIL_VOL_UP[it.silhouette] || 0) : null; }
   function lowerVolume(it){ return it && it.fit && FIT_VOL[it.fit] !== undefined ? FIT_VOL[it.fit] + (SIL_VOL_LOW[it.silhouette] || 0) : null; }
   function hemWidth(it){
+    // 有褲口寬（平量）就用數字：17 公分以下收窄、23 公分以上寬褲管
+    const lo = sizeOf(it, 'legOpen');
+    if(lo !== null) return Math.max(0, Math.min(3, (lo - 13) * 0.2));
     if(!it || !it.fit || FIT_VOL[it.fit] === undefined) return null;
     const f = FIT_VOL[it.fit];
     return Math.max(0, Math.min(3, (f === 3 ? 2.5 : f) + (SIL_HEM[it.silhouette] || 0)));
@@ -7391,14 +7446,26 @@
     const fu = FIT_VOL[under.fit], fo = FIT_VOL[over.fit];
     const openOver = O === '外套' || O === '開襟衫' || (O === '襯衫' && layersOf(over).includes('outer'));
     const fd = fu !== undefined && fo !== undefined ? fu - fo : null;
-    if(fd !== null && fd >= (openOver ? 3 : 2)) no.push(`裡面的${nu}（${under.fit}）比外面的${no2}（${over.fit}）寬大`);
+    // 兩件都有胸寬（平量）時用實際數字判斷，取代版型推估
+    const cd = sizeDiff(under, over, 'chest');
+    if(cd !== null){
+      if(cd > (openOver ? 6 : 0)) no.push(`裡面的${nu}胸寬比外面的${no2}大 ${cd} 公分，疊不進去`);
+      else if(cd > (openOver ? 2 : -2)) sp.push(openOver ? `裡面的${nu}比外面的${no2}寬，${no2}建議敞開穿` : `${nu}和${no2}胸寬只差 ${-cd} 公分，疊起來偏緊`);
+    }
+    else if(fd !== null && fd >= (openOver ? 3 : 2)) no.push(`裡面的${nu}（${under.fit}）比外面的${no2}（${over.fit}）寬大`);
     else if(fd !== null && fd >= 2) sp.push(`裡面的${nu}比外面的${no2}寬，${no2}建議敞開穿`);
     else if(fd === 1 && !openOver && O !== '背心') sp.push(O === '襯衫' ? `裡面的${nu}比${no2}寬一點，襯衫建議敞開穿` : `裡面的${nu}比外面的${no2}寬一點，下擺和袖口容易鼓起`);
+    const shd = sizeDiff(under, over, 'shoulder');
+    if(shd !== null && shd >= 3 && !openOver) sp.push(`裡面的${nu}肩線比外面寬 ${shd} 公分，肩膀會堆起來`);
     else if(O !== '外套' && O !== '襯衫' && fu >= 3 && fo >= 3 && ['繭型', 'A字', 'Boxy'].includes(under.silhouette)) sp.push('兩件都很寬大，肩袖容易堆積');
     // 長袖穿在短袖裡：裡面的袖子要塞得進外面的袖口（袖寬用版型＋輪廓推估）
     if(isLongSleeve(under) && !isLongSleeve(over) && !openOver && O !== '背心'){
-      const su = sleeveWidth(under), so = sleeveWidth(over);
-      if(su !== null && so !== null && su - so >= 1.5) no.push(`${nu}的袖子比${no2}的袖口寬，塞不進去`);
+      const swd = sizeDiff(under, over, 'sleeveW');
+      if(swd !== null){ if(swd > -1) no.push(`${nu}的袖寬比${no2}的袖子寬（或幾乎一樣），塞不進去`); }
+      else{
+        const su = sleeveWidth(under), so = sleeveWidth(over);
+        if(su !== null && so !== null && su - so >= 1.5) no.push(`${nu}的袖子比${no2}的袖口寬，塞不進去`);
+      }
     }
     return { status: no.length ? 'no' : sp.length ? 'special' : 'ok', reasons: no.length ? no : sp };
   }
@@ -7480,11 +7547,20 @@
       if(['高領', '襯衫領', 'Polo領', '連帽'].includes(un) && (openO || ['圓領', 'V領', '無領'].includes(on)))
         out.push({ type: 'collar', ok: !!cx && !special, text: `${itemDesc(u)}的${un}從${itemDesc(o)}${openO ? '敞開的前襟' : '領口'}露出${cx ? `，${cx}有差` : '（顏色和質感太接近，層次不明顯）'}` });
       const ru = LEN_RANK[u.garmentLen || '一般'], ro = LEN_RANK[o.garmentLen || '一般'];
-      if(!u.virtual && ru !== undefined && ro !== undefined && ru > ro){
+      const ld = sizeDiff(u, o, 'len');
+      if(ld !== null){
+        // 兩件都有衣長：裡面長 3 公分以上才算露出；露太多（12 公分以上）比例容易失衡
+        if(ld >= 3){
+          const much = ld >= 12;
+          out.push({ type: 'hem', ok: !!cx && !much && !special, text: much ? `${itemDesc(u)}的下擺露出 ${ld} 公分，偏多，比例容易失衡，可以紮一點` : `${itemDesc(u)}的下擺從${itemDesc(o)}下面露出約 ${ld} 公分${cx ? `，${cx}有差` : ''}，做出長短層次` });
+        }
+      }
+      else if(!u.virtual && ru !== undefined && ro !== undefined && ru > ro){
         const heavy = ru === 2 && lv !== null && lv >= 2.5 && !shorts;
         out.push({ type: 'hem', ok: !!cx && !heavy && !special, text: heavy ? `${itemDesc(u)}的下擺露出，但配寬褲腿會顯短，露少一點或紮一下` : `${itemDesc(u)}的下擺從${itemDesc(o)}下面露出${cx ? `，${cx}有差` : ''}，做出長短層次` });
       }
-      if(isLongSleeve(u) && !isLongSleeve(o) && !openO)
+      const sld = sizeDiff(u, o, 'sleeve');
+      if(isLongSleeve(u) && !isLongSleeve(o) && !openO && (sld === null || sld >= 5))
         out.push({ type: 'cuff', ok: !!cx && !special, text: `${itemDesc(u)}的長袖從${itemDesc(o)}的短袖露出${cx ? `，${cx}有差` : ''}${special ? '（特殊穿法）' : ''}` });
     });
     const best = out.find(x => x.ok);
@@ -9279,7 +9355,7 @@
   let compatStyle = null;
   const outfitSecOpen = new Set();   // 搭配設定裡展開中的區塊（重畫時保留）
   // 版本標記：確認手機上開的是不是最新版（每次改版更新）
-  const APP_VERSION = '2026-12-03 v45（批次加上／移除）';
+  const APP_VERSION = '2026-12-03 v46（實際尺寸）';
   const ACCENT_MODE_INFO = {
     habit: { label: '照我的習慣', desc: '依穿搭紀錄裡有亮色點綴的比例，控制每批出現幾套（預設）' },
     free: { label: '自由搭配', desc: '不限制次數，配色檢查通過就可以用' },
