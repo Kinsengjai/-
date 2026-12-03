@@ -7142,11 +7142,16 @@
       const insides = parts.outer ? [parts.mid, parts.base].filter(Boolean) : [parts.base];
       const ov = upperVolume(outerLayer);
       const innerMax = Math.max(-1, ...insides.map(it => { const v = upperVolume(it); return v === null ? -1 : v; }));
+      // 外層容不容得下裡面由服裝穿著邏輯判斷；內層下擺露出由露層判斷（revealCheck），這裡不重複計分
       if(ov !== null && innerMax >= 0){
         known++;
-        if(ov + 0.5 < innerMax){ pen += 0.14; warn.push('外層比裡面那件合身，疊起來可能卡卡的'); }
-        else if(outerLayer.garmentLen === '短版' && parts.base && parts.base.garmentLen !== '短版'){ bonus += 0.05; good.push('內層下擺露出，做出長短層次'); }
-        else bonus += 0.02;
+        if(ov + 0.5 >= innerMax) bonus += 0.02;
+        // 由內而外逐漸放大（優先原則）：敞開穿的外層比裡面合身一點，穿著邏輯判定可以穿，這裡只輕微往後排；
+        // 套頭的情況穿著邏輯已經算特殊穿法扣分，這裡不再扣
+        else{
+          const fo = FIT_VOL[outerLayer.fit], fiMax = Math.max(-1, ...insides.map(it => FIT_VOL[it.fit] ?? -1));
+          if(isOpenLayer(outerLayer) || fo === undefined || fiMax - fo < 1){ pen += 0.07; warn.push(isOpenLayer(outerLayer) ? '外層比裡面那件合身一點，建議敞開穿' : '外層輪廓比裡面那件窄，疊起來可能有點擠'); }
+        }
       }
     }
     // 視覺主次：主角最多一兩件，兩件要有共同元素
@@ -7258,10 +7263,32 @@
     if(O !== '外套' && !thinBase && wu - wo >= 2) no.push(`裡面的${nu}比外面的${no2}厚很多`);
     else if(wu >= 4 && wo >= 4 && O !== '外套' && !thinBase) sp.push('兩件都偏厚，疊起來比較臃腫');
     // 4. 版型：裡面比外面寬大；兩件寬大的套頭上衣肩袖容易堆積
+    // 不只看寬鬆程度：前面敞開穿的外層（外套、開襟衫、可當外層的襯衫）容得下多一級的版型差
     const fu = FIT_VOL[under.fit], fo = FIT_VOL[over.fit];
-    if(fu !== undefined && fo !== undefined && fu - fo >= 2) no.push(`裡面的${nu}（${under.fit}）比外面的${no2}（${over.fit}）寬大`);
+    const openOver = O === '外套' || O === '開襟衫' || (O === '襯衫' && layersOf(over).includes('outer'));
+    const fd = fu !== undefined && fo !== undefined ? fu - fo : null;
+    if(fd !== null && fd >= (openOver ? 3 : 2)) no.push(`裡面的${nu}（${under.fit}）比外面的${no2}（${over.fit}）寬大`);
+    else if(fd !== null && fd >= 2) sp.push(`裡面的${nu}比外面的${no2}寬，${no2}建議敞開穿`);
+    else if(fd === 1 && !openOver && O !== '背心') sp.push(O === '襯衫' ? `裡面的${nu}比${no2}寬一點，襯衫建議敞開穿` : `裡面的${nu}比外面的${no2}寬一點，下擺和袖口容易鼓起`);
     else if(O !== '外套' && O !== '襯衫' && fu >= 3 && fo >= 3 && ['繭型', 'A字', 'Boxy'].includes(under.silhouette)) sp.push('兩件都很寬大，肩袖容易堆積');
+    // 長袖穿在短袖裡：裡面的袖子要塞得進外面的袖口（袖寬用版型＋輪廓推估）
+    if(isLongSleeve(under) && !isLongSleeve(over) && !openOver && O !== '背心'){
+      const su = sleeveWidth(under), so = sleeveWidth(over);
+      if(su !== null && so !== null && su - so >= 1.5) no.push(`${nu}的袖子比${no2}的袖口寬，塞不進去`);
+    }
     return { status: no.length ? 'no' : sp.length ? 'special' : 'ok', reasons: no.length ? no : sp };
+  }
+  // 前面敞開穿的外層：外套、開襟衫、可當外層的襯衫
+  function isOpenLayer(it){
+    const T = garmentTypesOf(it)[0];
+    return T === '外套' || T === '開襟衫' || (T === '襯衫' && layersOf(it).includes('outer'));
+  }
+  // 袖寬推估（沒有袖寬欄位）：版型為主，Boxy／繭型的袖子比較寬，錐形比較窄
+  function sleeveWidth(it){
+    if(!it || it.virtual) return 0;
+    const f = FIT_VOL[it.fit];
+    if(f === undefined) return null;
+    return f + (['Boxy', '繭型'].includes(it.silhouette) ? 0.5 : it.silhouette === '錐形' ? -0.3 : 0);
   }
   // 整套上身：內搭→上身、上身→中層、中層（沒有就上身）→外套
   function wearLogicCheck(parts){
@@ -7278,9 +7305,66 @@
       if(r.status !== 'ok') reasons.push(...r.reasons);
       if(r.status !== 'no') via.push(...r.via);
     });
+    // 活動度：上身、中層、外層三層都穿，外層又是合身／標準，裡面兩層加起來偏厚 → 手臂和肩膀被綁住
+    if(parts.base && parts.mid && parts.outer && !isDetachableSet(parts.mid, parts.outer)){
+      const fo = FIT_VOL[parts.outer.fit];
+      if(fo !== undefined && fo <= 1 && itemWarmth(parts.base) + itemWarmth(parts.mid) >= 6){
+        status = 'no';
+        reasons.push(`三層都穿，外面的${itemDesc(parts.outer)}又偏合身，裡面兩層偏厚，手臂和肩膀活動不方便`);
+      }
+    }
     return { status, reasons: [...new Set(reasons)], via: [...new Set(via)] };
   }
-  const WEAR_SPECIAL_PEN = 5;   // 特殊搭配扣 5 分（探索新組合不扣）
+  const WEAR_SPECIAL_PEN = 5;
+
+  // ---- 露層（造型策略，不是必要條件）：整套確定後才偵測，不會為了露層加單品 ----
+  // 領口：裡面的高領／襯衫領／Polo領／連帽，從外面的圓領、V領或敞開的外層露出
+  // 下擺：裡面那件比外面長一級；袖口：長袖穿在短袖或背心裡
+  // 裡外明暗或質感有差才算「成立」；成立的露層最多一種加分（同一頁同類只有第一套加分）
+  const REVEAL_PTS = 0.7;
+  const itemDescBase = it => itemDesc(it);
+  const REVEAL_LABEL = { collar: '領口露層', hem: '下擺露層', cuff: '袖口露層' };
+  const LEN_RANK = { '短版': 0, '一般': 1, '長版': 2 };
+  function revealPairs(parts){
+    const pairs = [];
+    if(parts.inner && parts.base) pairs.push([parts.inner, parts.base]);
+    if(parts.base && parts.mid) pairs.push([parts.base, parts.mid]);
+    if(parts.outer && (parts.mid || parts.base)) pairs.push([parts.mid || parts.base, parts.outer]);
+    return pairs;
+  }
+  function revealContrast(u, o){
+    const iu = colorInfo((u.colors || [])[0] || ''), io = colorInfo((o.colors || [])[0] || '');
+    if(iu && io && Math.abs(iu.l - io.l) >= 0.18) return '明暗';
+    const tu = textureOf(u), to = textureOf(o);
+    if(tu && to && tu !== 'plain' && to !== 'plain' && tu !== to) return '質感';
+    if(iu && io && iu.hueful !== io.hueful) return '顏色';
+    return null;
+  }
+  function revealCheck(parts){
+    const out = [];
+    const roleOf = it => ['inner', 'base', 'mid', 'outer'].find(r => parts[r] === it);
+    const itemDesc = it => { const d = itemDescBase(it); return /色$/.test(d) ? d + ({ outer: '外套', mid: '中層', base: '上衣', inner: '內搭' })[roleOf(it)] : d; };
+    const wlPair = (u, o) => layerPairCompat(u, o).status;
+    const lv = parts.bottom ? lowerVolume(parts.bottom) : null;
+    const shorts = !!parts.bottom && categoriesOf(parts.bottom).includes('短褲');
+    revealPairs(parts).forEach(([u, o]) => {
+      const O = garmentTypesOf(o), on = necklineOf(o), un = necklineOf(u);
+      const openO = O[0] === '外套' || O[0] === '開襟衫' || (O[0] === '襯衫' && (o === parts.mid || o === parts.outer));
+      const cx = revealContrast(u, o);
+      const special = wlPair(u, o) === 'special';
+      if(['高領', '襯衫領', 'Polo領', '連帽'].includes(un) && (openO || ['圓領', 'V領', '無領'].includes(on)))
+        out.push({ type: 'collar', ok: !!cx && !special, text: `${itemDesc(u)}的${un}從${itemDesc(o)}${openO ? '敞開的前襟' : '領口'}露出${cx ? `，${cx}有差` : '（顏色和質感太接近，層次不明顯）'}` });
+      const ru = LEN_RANK[u.garmentLen || '一般'], ro = LEN_RANK[o.garmentLen || '一般'];
+      if(!u.virtual && ru !== undefined && ro !== undefined && ru > ro){
+        const heavy = ru === 2 && lv !== null && lv >= 2.5 && !shorts;
+        out.push({ type: 'hem', ok: !!cx && !heavy && !special, text: heavy ? `${itemDesc(u)}的下擺露出，但配寬褲腿會顯短，露少一點或紮一下` : `${itemDesc(u)}的下擺從${itemDesc(o)}下面露出${cx ? `，${cx}有差` : ''}，做出長短層次` });
+      }
+      if(isLongSleeve(u) && !isLongSleeve(o) && !openO)
+        out.push({ type: 'cuff', ok: !!cx && !special, text: `${itemDesc(u)}的長袖從${itemDesc(o)}的短袖露出${cx ? `，${cx}有差` : ''}${special ? '（特殊穿法）' : ''}` });
+    });
+    const best = out.find(x => x.ok);
+    return { items: out, type: best ? best.type : null, pts: best ? REVEAL_PTS : 0, text: best ? best.text : (out[0] ? out[0].text : '') };
+  }   // 特殊搭配扣 5 分（探索新組合不扣）
 
   // ---- 整套配色檢查（在顏色結構計分之後）----
   // 每個顏色都保留色相、明度、彩度。黑白灰銀這類真正無色的不參與色相判斷；
@@ -7459,14 +7543,42 @@
     for(const t of ['rough', 'drape', 'tech', 'natural']) if(m.some(x => TEX_OF[t].includes(x))) return t;
     return m.length ? 'plain' : null;
   }
-  function materialCheck(parts, ctx){
+  // 材質的視覺質感（從材質推斷；聚酯纖維這類判斷不出來的不算）
+  const FINISH_OF = {
+    sheen:  { yes: ['尼龍', '防水機能布', '絲', '皮革', '合成皮', 'GTX'], no: ['棉', '羊毛', '羊絨', '麻', '刷毛/搖粒絨', '麂皮/絨面', '燈芯絨', '帆布', '丹寧', '針織'] },
+    rough:  { yes: ['丹寧', '燈芯絨', '麻', '刷毛/搖粒絨', '羊毛', '針織', '帆布', '鋪棉', '麂皮/絨面'], no: ['尼龍', '絲', '人造絲', '防水機能布', '皮革', '合成皮', '莫代爾', '天絲'] },
+    crisp:  { yes: ['丹寧', '帆布', '防水機能布', '皮革', '合成皮', '麻'], no: ['人造絲', '絲', '莫代爾', '天絲', '羊絨', '刷毛/搖粒絨', '針織', '雪紡'] },
+  };
+  const FINISH_LABEL = { sheen: '光澤與霧面', rough: '平滑與紋理', crisp: '挺括與柔軟', weight: '厚重與輕薄' };
+  function finishAxis(it, ax){
+    const m = it.materials || [];
+    const d = FINISH_OF[ax];
+    if(m.some(x => d.yes.includes(x))) return 1;
+    if(m.some(x => d.no.includes(x))) return 0;
+    return null;
+  }
+  // 異材質：衣服之間在幾個質感面向上有差異（光澤／紋理／挺度／厚薄）
+  function finishContrast(clothes){
+    const axes = [];
+    ['sheen', 'rough', 'crisp'].forEach(ax => { const v = new Set(clothes.map(it => finishAxis(it, ax)).filter(x => x !== null)); if(v.size === 2) axes.push(ax); });
+    const ws = clothes.map(itemWarmth);
+    if(ws.length >= 2 && Math.max(...ws) >= 4 && Math.min(...ws) <= 2) axes.push('weight');
+    return axes;
+  }
+  function materialCheck(parts, ctx, co){
     const good = [], warn = [];
     const clothes = ['outer', 'mid', 'base', 'bottom'].map(r => parts[r]).filter(Boolean);
     let s = 0.75;
     const tex = new Set(clothes.map(textureOf).filter(t => t && t !== 'plain'));
-    if(tex.has('tech') && tex.has('rough')){ s += 0.1; good.push('機能面料配粗獷材質，質感有對比'); }
-    else if(tex.has('tech') && tex.has('natural')){ s += 0.08; good.push('棉質配機能布，自然與機能的對比'); }
-    else if(tex.has('drape') && tex.has('tech')){ s += 0.05; good.push('垂墜材質中和機能布的硬挺'); }
+    // 同色系或全身中性色時，材質差異才是主要的立體感來源 → 加分（上限 0.1，和舊版質感對比相同）；
+    // 有明顯色彩對比時顏色已經提供變化，材質差異只說明不加分
+    const fx = finishContrast(clothes);
+    const tonal = !co || ['neutral', 'tonal', 'accent'].includes(co.kind);
+    if(fx.length >= 2){
+      const txt = fx.map(a => FINISH_LABEL[a]).join('、');
+      if(tonal){ s += Math.min(0.1, 0.05 * fx.length); good.push(`同色系靠材質做出立體感（${txt}）`); }
+      else good.push(`材質有${txt}的差異`);
+    }
     else if(tex.size === 1){ s += 0.06; good.push(`${TEX_LABEL[[...tex][0]]}為主，質感一致`); }
     const heavy = clothes.filter(it => itemWarmth(it) >= 4);
     if(heavy.length >= 3 || (heavy.length >= 2 && ctx.w.avg >= 12)){ s -= 0.25; warn.push(`厚重單品疊了 ${heavy.length} 件，體積和溫度都要注意`); }
@@ -7682,7 +7794,7 @@
     const st = styleCheck(parts, ctx);
     const pr = proportionCheck(parts, st.axis);
     const co = colorLogic(parts);
-    const ma = materialCheck(parts, ctx);
+    const ma = materialCheck(parts, ctx, co);
     const wx = weatherFit(parts, ctx.w, true);
     const matSeason = 0.55 * wx.score + 0.27 * ma.score + 0.18 * ma.season;
     const lk = core.length ? core.reduce((s, it) => s + itemLike(it, ctx), 0) / core.length : 0.5;
@@ -7707,7 +7819,10 @@
     if(wl.status === 'special') total -= WEAR_SPECIAL_PEN;
     else if(wl.status === 'no') total -= 30;
     total -= styleClashPen(st);   // 風格「避免」的組合降低優先
-    return { total, comp: { habit: hb, style: st.score, fit: pr.score, color: co.score, material: matSeason, like: lk }, st, pr, co, ma, wx, repeated, fb, wl };
+    // 露層成立才小幅加分（最多一種；加分小於特殊穿法的扣分，不會把少見穿法推上來）
+    const rv = revealCheck(parts);
+    total += rv.pts;
+    return { total, comp: { habit: hb, style: st.score, fit: pr.score, color: co.score, material: matSeason, like: lk }, st, pr, co, ma, wx, repeated, fb, wl, rv };
   }
 
   // ---- 造型類型（避免每套都長一樣）----
@@ -7785,6 +7900,10 @@
     CORE_ROLES.forEach(r => { const it = parts[r]; if(it) (it.features || []).forEach(f => { feats[f] = (feats[f] || 0) + 1; }); });
     const sharedFeat = Object.entries(feats).filter(([f, c]) => c >= 2).map(([f]) => f);
     if(sharedFeat.length) reasons.push(`細節：${sharedFeat.slice(0, 2).join('、')}在不同單品重複出現`);
+    // 層次角色：角色看這套怎麼穿，不綁在單品上（同一件襯衫可以是主體、可脫的中層或外層）
+    const layerRoles = [['inner', '內層'], ['base', '主體'], ['mid', '功能性中層'], ['outer', '外層']].filter(([r]) => parts[r]);
+    if(layerRoles.length >= 3 || (layerRoles.length === 2 && !parts.inner)) reasons.push(`層次：${layerRoles.map(([r, l]) => `${l} ${itemDesc(parts[r])}${r === 'mid' ? '（熱了可脫）' : ''}`).join('／')}`);
+    if(s.rv && s.rv.items.length) reasons.push(`露層：${s.rv.text}`);
     const warns = [...s.st.off.slice(0, 1).map(it => `「${itemDesc(it)}」的風格和主軸比較遠`), ...(s.st.clashes && s.st.clashes.length && !s.st.mixOk ? [`有 ${s.st.clashes.length} 組單品風格屬於「避免」（${s.st.clashes.slice(0, 2).map(p => p.map(it => itemDesc(it)).join('×')).join('、')}）`] : []), ...s.pr.warn, ...s.co.warn, ...s.ma.warn];
     if(s.repeated) warns.push('跟最近 14 天穿過的某一套幾乎一樣');
     // 整體評價
@@ -7875,13 +7994,17 @@
       if(role && !out[role]){ out[role] = it; used.add(it.id); }
     });
     let budget = s.pr.heroes.length >= 2 ? 0 : s.pr.heroes.length === 1 ? 1 : 2;
+    const busyLower = !!parts.bottom && (isHero(parts.bottom) || parts.bottom.presence === '高' || (parts.bottom.patterns || []).some(x => x && x !== '素色'));
+    const busyUpper = upperLayerCount(parts) >= 3;
+    if(busyLower) budget = Math.max(0, budget - 1);
+    const busyPen = it => (busyLower || busyUpper) && it.presence === '高' ? 0.08 : 0;
     const needHat = ctx.w.sun || ctx.w.temp <= 8;
     const baseColor = colorLogic(out).score;
     const rate = (it, role) => {
       const trial = { ...out, [role]: it };
       const cl = colorLogic(trial);
       const gain = cl.score - baseColor + (cl.echo && cl.echo.regions.includes('acc') ? 0.08 : 0);
-      return 0.45 * itemAxisFit(it, axis) + 0.35 * clamp01(0.6 + gain * 3) + 0.2 * itemLike(it, ctx) - 0.08 * (accUses[it.id] || 0) + fbItemAdj(it, out, ctx)
+      return 0.45 * itemAxisFit(it, axis) + 0.35 * clamp01(0.6 + gain * 3) + 0.2 * itemLike(it, ctx) - 0.08 * (accUses[it.id] || 0) + fbItemAdj(it, out, ctx) - busyPen(it)
         + 0.15 * (colorFam((it.colors || [])[0], ctx) - 0.6) + (tasteOn(ctx) && Object.values(out).some(x => ctx.taste.pairs[fbPairKey(it.id, x.id)]) ? 0.05 : 0);
     };
     const bestOf = (slot, role) => {
@@ -8639,6 +8762,7 @@
     const order = picked.map((c, i) => i).sort((a, b) => Math.floor(a / 3) - Math.floor(b / 3) || (ROLE_ORDER[picked[a].batchRole] ?? 3) - (ROLE_ORDER[picked[b].batchRole] ?? 3) || a - b);
     const results = new Array(N).fill(null);
     let accentUsed = 0;
+    const pageReveal = {};
     order.forEach(i => {
       const c = picked[i];
       const cap = Math.round(ah.rate * Math.min(N, (Math.floor(i / 3) + 1) * 3));
@@ -8648,6 +8772,12 @@
       else if(accentMode === 'free') acc = { allow: true, want: false };                // 自由：只看配色品質
       else { const room = accentUsed < cap; acc = { allow: room, want: room }; }
       const o = buildFinal(c, acc);
+      if(o && o.s.rv && o.s.rv.type){
+        const pg = Math.floor(i / 3);
+        const used = (pageReveal[pg] = pageReveal[pg] || new Set());
+        if(used.has(o.s.rv.type)){ o.total -= o.s.rv.pts; o.revealDup = true; }
+        else used.add(o.s.rv.type);
+      }
       results[i] = o;
       if(o && o.accentRoles.length) accentUsed++;
     });
@@ -8995,7 +9125,7 @@
   let compatStyle = null;
   const outfitSecOpen = new Set();   // 搭配設定裡展開中的區塊（重畫時保留）
   // 版本標記：確認手機上開的是不是最新版（每次改版更新）
-  const APP_VERSION = '2026-12-02 v41（靈感換件與記憶）';
+  const APP_VERSION = '2026-12-03 v42（層次穿搭）';
   const ACCENT_MODE_INFO = {
     habit: { label: '照我的習慣', desc: '依穿搭紀錄裡有亮色點綴的比例，控制每批出現幾套（預設）' },
     free: { label: '自由搭配', desc: '不限制次數，配色檢查通過就可以用' },
