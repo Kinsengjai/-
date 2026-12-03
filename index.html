@@ -4403,7 +4403,8 @@
     });
   }
 
-  // 批次標記：把選好的標記「加到」已選單品上（不會移除原有標記）。屬性欄位依種類不同，所以一次只能標同一種類
+  // 批次標記：「加上」把選好的標記加到已選單品上（不移除原有標記）；「移除」把選好的值從已選單品拿掉，單選欄位可以整個清空。
+  // 屬性欄位依種類不同，所以一次只能標同一種類
   function openWardrobeBulkTag(){
     if(wardrobeSelectedIds.size === 0) return;
     const items = wardrobe.filter(it => wardrobeSelectedIds.has(it.id));
@@ -4416,10 +4417,20 @@
     const cfg = KIND_CONFIG[kind];
     const cats = [...new Set(items.flatMap(it => categoriesOf(it)))];
     const st = newAttrState();
+    let bulkMode = 'add';
+    const clearSel = [];
+    // 可以整個清空的單選欄位（保暖度搭配一定要用，不提供清空）
+    const clearable = SINGLE_ATTRS.filter(a => !a.multi && cfg.fields.includes(a.key));
+    const modeBtn = (m, label) => `<button type="button" class="wbModeBtn btn-press flex-1 py-2.5 rounded-full text-sm font-display" data-mode="${m}" style="min-height:2.75rem;">${label}</button>`;
     detailModalContent.innerHTML = `
       <div class="tag-hole"></div>
-      <p class="font-display text-xs tracking-widest mb-1" style="color:var(--rust);">批次標記（${cfg.label}）</p>
-      <p class="text-xs opacity-60 mb-3 leading-relaxed">會把下面選的標記加到已選的 ${items.length} 件單品上，原本的標記不會被移除（保暖度是單選，選了就會直接設定）。主色只會補在還沒有色系的單品上，副色則是加上去。</p>
+      <p class="font-display text-xs tracking-widest mb-2" style="color:var(--rust);">批次標記（${cfg.label}）・已選 ${items.length} 件</p>
+      <div class="flex gap-2 mb-2" role="tablist">${modeBtn('add', '＋ 加上')}${modeBtn('remove', '－ 移除')}</div>
+      <p id="wbModeNote" class="text-xs opacity-60 mb-3 leading-relaxed"></p>
+      <div id="wbClearWrap" class="hidden mb-3 rounded-lg p-2.5" style="background:rgba(176,74,47,0.07);">
+        <p class="text-xs font-semibold mb-1.5" style="color:var(--rust);">整個清空這些欄位（單選欄位）</p>
+        <div id="wbClearPanel" class="flex flex-wrap gap-1.5"></div>
+      </div>
       <div id="wbAttrPanel" class="space-y-3 text-sm"></div>
       <div class="flex gap-2 mt-5">
         <button id="wbApplyBtn" type="button" class="btn-press flex-1 py-3 rounded-lg font-display tracking-wide text-sm" style="background:var(--sage); color:var(--ink);">套用</button>
@@ -4429,10 +4440,30 @@
     detailModal.classList.remove('hidden');
     const silGroups = [...new Set(items.map(silGroupOf))];
     renderAttrPanel('wbAttrPanel', 'wb', () => cats, st, { silGroup: silGroups.length === 1 ? silGroups[0] : 'any' });
+    const paintMode = () => {
+      document.querySelectorAll('.wbModeBtn').forEach(b => {
+        const on = b.dataset.mode === bulkMode;
+        b.style.background = on ? (bulkMode === 'remove' ? 'var(--rust)' : 'var(--sage)') : 'rgba(15,27,45,0.07)';
+        b.style.color = on && bulkMode === 'remove' ? 'var(--paper)' : 'var(--ink)';
+        b.setAttribute('aria-selected', on ? 'true' : 'false');
+      });
+      document.getElementById('wbModeNote').textContent = bulkMode === 'add'
+        ? '把下面選的標記加到已選的單品上，原本的標記不會被移除（保暖度、版型這類單選欄位選了就直接設定）。主色只會補在還沒有色系的單品上，副色則是加上去。'
+        : '把下面選的值從已選的單品上拿掉（沒有這個值的單品不受影響）。單選欄位選了某個值＝只清掉是這個值的；要不管值是什麼都清空，用上面的「整個清空」。保暖度、部位、可否穿搭用不會被移除。';
+      document.getElementById('wbClearWrap').classList.toggle('hidden', bulkMode !== 'remove' || !clearable.length);
+      const ap = document.getElementById('wbApplyBtn');
+      ap.textContent = bulkMode === 'add' ? '套用' : '移除';
+      ap.style.background = bulkMode === 'add' ? 'var(--sage)' : 'var(--rust)';
+      ap.style.color = bulkMode === 'add' ? 'var(--ink)' : 'var(--paper)';
+    };
+    if(clearable.length) renderChipPicker('wbClearPanel', clearable.map(a => ({ value: a.key, label: a.label.replace(/（.*）/, '') })), clearSel, null, {});
+    document.querySelectorAll('.wbModeBtn').forEach(b => b.addEventListener('click', () => { bulkMode = b.dataset.mode; paintMode(); }));
+    paintMode();
 
     document.getElementById('wbCancelBtn').addEventListener('click', closeDetail);
     document.getElementById('wbApplyBtn').addEventListener('click', ()=>{
       const add = attrStateToFields(st, kind, cats);
+      if(bulkMode === 'remove'){ applyBulkRemove(add); return; }
       if(!Object.values(add).some(a => a && a.length) && !add.warmth && !add.slot && add.outfitOk === null){
         alert('請至少選一個要加上的標記');
         return;
@@ -4444,7 +4475,8 @@
           if(a.multi ? !listOf(add[a.key]).length : !add[a.key]) return;
           if(a.sil && !silValidFor(it, add[a.key])) return;   // 例如 Boxy 不寫到褲子上
           if(a.upper && !isUpperSlot(slotOf(it))) return;   // 服裝類型／領型只寫到上衣、外套
-          it[a.key] = add[a.key];
+          // 可複選的（服裝類型、領型、質感）也是「加上」，不覆蓋原本的
+          it[a.key] = a.multi ? [...new Set([...listOf(it[a.key]), ...listOf(add[a.key])])] : add[a.key];
         });
         if(it.silhouette2 && it.silhouette2 === it.silhouette) delete it.silhouette2;
         if(!it.silhouette && it.silhouette2){ it.silhouette = it.silhouette2; delete it.silhouette2; }
@@ -4485,6 +4517,46 @@
       closeDetail();
       showToast(`✓ 已套用到 ${n} 件單品`);
     });
+    // 移除模式
+    function applyBulkRemove(rm){
+      const multiKeys = ['patterns', 'materials', 'seasons', 'styles', 'types', 'functions', 'features'];
+      const rmColors = [...new Set([...(rm.colors || []), ...st.colorMain, ...st.colorSubs])];
+      const any = multiKeys.some(k => (rm[k] || []).length) || rmColors.length || (rm.layers || []).length || clearSel.length
+        || SINGLE_ATTRS.some(a => a.multi ? listOf(rm[a.key]).length : rm[a.key]);
+      if(!any){ alert('請至少選一個要移除的標記，或要清空的欄位'); return; }
+      let changed = 0;
+      items.forEach(it => {
+        const before = JSON.stringify(it);
+        multiKeys.forEach(k => {
+          if(!(rm[k] || []).length || !Array.isArray(it[k])) return;
+          it[k] = it[k].filter(x => !rm[k].includes(x));
+          if(!it[k].length && k === 'features') delete it.features;
+        });
+        if(rmColors.length && Array.isArray(it.colors)) it.colors = it.colors.filter(c => !rmColors.includes(c));   // 移除主色時，下一個色系變成主色
+        if((rm.layers || []).length && Array.isArray(it.layers)){
+          it.layers = it.layers.filter(l => !rm.layers.includes(l));
+          if(!it.layers.length) delete it.layers;   // 全部拿掉＝回到依類別的預設層次
+        }
+        SINGLE_ATTRS.forEach(a => {
+          if(a.multi){
+            const v = listOf(rm[a.key]);
+            if(!v.length || it[a.key] === undefined) return;
+            const left = listOf(it[a.key]).filter(x => !v.includes(x));
+            if(a.key === 'finish') it.finish = left;   // 質感保留陣列（看過了）
+            else if(left.length) it[a.key] = left; else delete it[a.key];   // 服裝類型／領型全拿掉＝改回自動判斷
+          }else if(rm[a.key] && it[a.key] === rm[a.key]) delete it[a.key];
+        });
+        clearSel.forEach(k => { delete it[k]; });
+        if(it.silhouette2 && !it.silhouette){ it.silhouette = it.silhouette2; delete it.silhouette2; }
+        if(JSON.stringify(it) !== before) changed++;
+      });
+      saveWardrobe(wardrobe);
+      wardrobeSelectMode = false;
+      wardrobeSelectedIds.clear();
+      renderWardrobe();
+      closeDetail();
+      showToast(changed ? `✓ 已從 ${changed} 件單品移除` : '已選的單品都沒有這些標記，沒有變更');
+    }
   }
 
   let wardrobeSelectMode = false;
@@ -9207,7 +9279,7 @@
   let compatStyle = null;
   const outfitSecOpen = new Set();   // 搭配設定裡展開中的區塊（重畫時保留）
   // 版本標記：確認手機上開的是不是最新版（每次改版更新）
-  const APP_VERSION = '2026-12-03 v44（質感與衣長）';
+  const APP_VERSION = '2026-12-03 v45（批次加上／移除）';
   const ACCENT_MODE_INFO = {
     habit: { label: '照我的習慣', desc: '依穿搭紀錄裡有亮色點綴的比例，控制每批出現幾套（預設）' },
     free: { label: '自由搭配', desc: '不限制次數，配色檢查通過就可以用' },
