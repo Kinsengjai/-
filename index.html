@@ -7500,25 +7500,44 @@
 
   // ---- 版型與比例（Step 3、5 與「整體比例檢查」）----
   const FIT_VOL = { '合身': 0, '標準': 1, '寬鬆': 2, 'Oversized': 3 };
-  // 上身份量：寬鬆程度為主，輪廓、Boxy 比例、落肩各加一點（合計最多 +0.6，同一個寬度不重複算）
-  const SIL_VOL_UP = { 'O型': 0.5, 'A型': 0.5, 'T型': 0.2, 'X型': -0.2, 'H型': 0, '無明顯輪廓': 0 };
+  // v5.02：「量感」只看寬鬆程度；錐形、繭型、O型、Boxy、落肩不再加減量感，改在「輪廓互補」看線條
+  // v5.03：拿掉 A 字褲 +0.15（不改變任何量感分類，只會在視覺重心重複計算外擴）；保留空表，之後要加回時不用改公式
+  const LOW_VOL_ADD = {};
+  // 疊穿時外層包不包得住裡面（實際的布料寬度）：寬鬆程度＋輪廓、Boxy、落肩（合計最多 +0.6）；只用在疊穿寬度，不算量感
+  const SIL_WIDTH_UP = { 'O型': 0.5, 'A型': 0.5, 'T型': 0.2, 'X型': -0.2, 'H型': 0, '無明顯輪廓': 0 };
   const SHOULDER_VOL = { '落肩': 0.1, '微落肩': 0.05 };
-  const SIL_VOL_LOW = { '繭型': 0.4, 'A字': 0.3, '直筒': 0, '微錐': -0.1, '錐形': -0.3 };
   const SIL_HEM = { '錐形': -1, '微錐': -0.3, '繭型': -0.6, '直筒': 0, 'A字': 0.5 };
-  function upperShapeVol(it){
-    const v = (SIL_VOL_UP[it.outline] || 0) + (it.proportion === 'Boxy' ? 0.3 : 0) + (SHOULDER_VOL[it.shoulderType] || 0);
+  // 褲管線條（收窄程度）：負的＝往褲口收，正的＝往下外擴；只用在輪廓互補
+  const LOW_TAPER = { '錐形': -1, '繭型': -0.8, '微錐': -0.5, '直筒': 0, 'A字': 1 };
+  function upperShapeWidth(it){
+    const v = (SIL_WIDTH_UP[it.outline] || 0) + (it.proportion === 'Boxy' ? 0.3 : 0) + (SHOULDER_VOL[it.shoulderType] || 0);
     return Math.min(0.6, v);
   }
   const SHOE_VOL = { '精簡': 0, '適中': 1, '厚重': 2 };
-  function upperVolume(it){ return it && it.fit && FIT_VOL[it.fit] !== undefined ? FIT_VOL[it.fit] + upperShapeVol(it) : null; }
-  function lowerVolume(it){ return it && it.fit && FIT_VOL[it.fit] !== undefined ? FIT_VOL[it.fit] + (SIL_VOL_LOW[it.outline] || 0) : null; }
+  function upperVolume(it){ return it && it.fit && FIT_VOL[it.fit] !== undefined ? FIT_VOL[it.fit] : null; }
+  function lowerVolume(it){ return it && it.fit && FIT_VOL[it.fit] !== undefined ? FIT_VOL[it.fit] + (LOW_VOL_ADD[it.outline] || 0) : null; }
+  function upperLayerWidth(it){ return it && it.fit && FIT_VOL[it.fit] !== undefined ? FIT_VOL[it.fit] + upperShapeWidth(it) : null; }
+  // 褲口寬（平量，公分）換算成「褲口寬度分數」：分數的分級門檻不動（<1.2 收窄、≥1.9 寬褲管），
+  // 沒有平量時用寬鬆程度＋輪廓推估（同一把尺）。v5.04：平量的分級改看公分——
+  // 19 公分以下收窄、19～23.5 公分未滿中等、23.5 公分以上寬褲管（v5.03 是 22.5）。
+  // 做法：分段線性換算，19 公分剛好 1.2、23.5 公分剛好 1.9，所以沒有平量的褲子（推估）完全不受影響
+  const HEM_CM = { narrow: 19, wide: 23.5 };
+  function hemScoreFromCm(lo){
+    const v = lo < HEM_CM.narrow ? (lo - 13) * 0.2
+      : lo < HEM_CM.wide ? 1.2 + (lo - HEM_CM.narrow) * (0.7 / (HEM_CM.wide - HEM_CM.narrow))
+      : 1.9 + (lo - HEM_CM.wide) * 0.2;
+    return Math.max(0, Math.min(3, v));
+  }
   function hemWidth(it){
-    // 有褲口寬（平量）就用數字：17 公分以下收窄、23 公分以上寬褲管
+    // 有褲口寬（平量）就用公分判斷（分級見 HEM_CM）
     const lo = (it && it._cinch) ? null : sizeOf(it, 'legOpen');   // 褲口收起來時，平量的褲口寬不適用
-    if(lo !== null) return Math.max(0, Math.min(3, (lo - 13) * 0.2));
+    if(lo !== null) return hemScoreFromCm(lo);
     if(!it || !it.fit || FIT_VOL[it.fit] === undefined) return null;
     const f = FIT_VOL[it.fit];
-    return Math.max(0, Math.min(3, (f === 3 ? 2.5 : f) + (SIL_HEM[it.outline] || 0)));
+    const est = Math.max(0, Math.min(3, (f === 3 ? 2.5 : f) + (SIL_HEM[it.outline] || 0)));
+    // 收起來的形態用推估值（不憑空生成收束後的公分數），但收起來的褲口不可能比放開時寬（v5.04）
+    if(it._cinch && it._open){ const ho = hemWidth(it._open); if(ho !== null) return Math.min(est, ho); }
+    return est;
   }
   function hemWord(h){ return h >= 1.9 ? '寬褲管' : h >= 1.2 ? '中等褲管' : '收窄褲口'; }
   function shapeWord(it){
@@ -7534,12 +7553,34 @@
     const sa = new Set((a.styles || []).filter(s => !STYLE_GENERIC.includes(s)));
     return (b.styles || []).find(s => sa.has(s)) || null;
   }
-  // ---- 輪廓與比例（v5.00 版型導向）----
-  // 五個子項（每項 0–1，各自記錄資料齊不齊）：份量關係、長度與腰線、下盤收尾、視覺重心、焦點分配；有外層時再看疊穿寬度
-  // 五種輪廓關係（上寬下窄／上窄下寬／上下皆寬／上下皆俐落／寬度相近）都可以拿滿分，看的是「這種有沒有成立」，不固定偏好對比
-  // 缺資料的子項不加分也不扣分；有資料的子項不到一半時，分數往 0.75 靠，卡片註明「版型資料不足」
+  // ---- 輪廓與比例（v5.00 版型導向，v5.02 量感／輪廓拆開）----
+  // 六個核心子項（每項 0–1，各自記錄資料齊不齊）：量感平衡、輪廓互補、衣長、褲口與鞋、視覺重心、主角數；有外層時再看疊穿寬度
+  // 每個特徵只在一個子項得分：寬鬆程度→量感平衡（視覺重心看分布）；錐形／繭型／收束下擺／Boxy／挺括→輪廓互補；短版、長版→衣長；厚重鞋→褲口與鞋
+  // 四種量感關係（上寬下窄／上窄下寬／上下皆寬／上下俐落）本身不分好壞；寬度相近只會在沒有寬鬆程度的舊資料出現
+  // 缺資料的子項補中性值（不加分也不扣分）；有資料的子項不到一半時，卡片註明「版型資料不足」（不改分數）
   const SIL_TYPE_LABEL = { vtop: '上寬下窄', vbottom: '上窄下寬', loose: '上下皆寬', sharp: '上下俐落', even: '寬度相近' };
-  const PROP_W = { vol: 0.35, len: 0.15, foot: 0.2, cog: 0.15, focus: 0.15, layer: 0.1 };
+  const LINE_TYPE_LABEL = { close: '收口', straight: '直筒', flare: '外擴' };
+  const lineTypeOf = it => { const t = it ? LOW_TAPER[it.outline] : undefined; return t === undefined ? null : t < 0 ? 'close' : t > 0 ? 'flare' : 'straight'; };
+  const silKeyOf = pr => pr && pr.silType ? pr.silType + (pr.lineType ? '・' + pr.lineType : '') : null;
+  // v5.03：只改顯示名稱，多樣性分類鍵（silKeyOf）不變
+  // 寬鬆配 Oversized：分類仍是上寬下窄／上窄下寬，但兩件都寬鬆，顯示「上下皆寬（上身較寬／下身較寬）」；標準配標準顯示「量感相近」
+  const silNameOf = pr => {
+    if(!pr || !pr.silType) return '';
+    const ww = pr.uv !== null && pr.lv !== null && pr.uv >= 2 && pr.lv >= 2;
+    if(ww && pr.silType === 'vtop') return '上下皆寬（上身較寬）';
+    if(ww && pr.silType === 'vbottom') return '上下皆寬（下身較寬）';
+    if(pr.silType === 'sharp' && pr.uv === 1 && pr.lv === 1) return '量感相近';
+    return SIL_TYPE_LABEL[pr.silType];
+  };
+  const silLabelOf = pr => pr && pr.silType ? silNameOf(pr) + (pr.lineType ? '・' + LINE_TYPE_LABEL[pr.lineType] : '') : '';
+  const PROP_W = { bal: 0.2, line: 0.15, len: 0.15, foot: 0.2, cog: 0.15, focus: 0.15, layer: 0.1 };
+  // 缺資料時補的中性值（約等於各子項在你衣櫃候選組合裡的平均）
+  const PROP_NEUTRAL = { bal: 0.88, line: 0.87, len: 0.8, foot: 0.86, cog: 0.86, focus: 0.86 };
+  // 分數拉伸：子項加權平均大多落在 PROP_LO～PROP_LO+PROP_SPAN 之間，拉開成 0–1（v5.02 重新校準，影響力和 v5.01 相同）
+  const PROP_LO = 0.761, PROP_SPAN = 0.145;
+  // v5.03 兩件都寬鬆時的收尾：依多出來的寬鬆級數 E（0／1／2）決定要多少收尾才算完整（need），以及完全沒收尾時的分數（floor）
+  // 收尾量：錐形 1、繭型 0.8、微錐 0.5、收束／羅紋下擺 0.5（Boxy、挺括不算收尾）
+  const WW_NEED = [1, 1, 1.3], WW_FLOOR = [0.76, 0.75, 0.72];
   const PRESENCE_V = { '低': 0, '中': 1, '高': 2 };
   function sharedMaterial(a, b){
     const ma = new Set(a.materials || []);
@@ -7561,60 +7602,96 @@
     const upHem = upTop && upTop.hemShape;
     const waistHem = ['收束下擺', '羅紋下擺'].includes(upHem);
     let silType = null;
-    // 1. 份量關係
+    const lineType = shorts ? null : lineTypeOf(parts.bottom);
+    // 1. 量感平衡：只看上下寬鬆程度的關係；只扣「上下都 Oversized」的過度堆積和「上下都合身」的過度單薄
     if(uv !== null && lv !== null){
       const d = uv - lv;
-      let v;
+      let v = 0.88;
       if(uv >= 2 && lv >= 2 && Math.abs(d) < 0.8){
         silType = 'loose';
-        // 上下皆寬：要有支點才成立（短版、收口褲、厚重鞋、收束／羅紋下擺、不是長版的 Boxy）
-        // 支點強弱不同：短版、收口褲最明顯；收束／羅紋下擺、Boxy 比較輕；有支點的上下皆寬和其他輪廓關係一樣能拿到最高分
-        const mitig = [];
-        let mv = 0;
-        if(upLen === '短版'){ mitig.push('上身短版'); anchors.push('短版'); mv += 0.12; }
-        if(['錐形', '繭型'].includes(parts.bottom.outline)){ mitig.push(`褲子${parts.bottom.outline}收口`); anchors.push('收口褲'); mv += 0.12; }
-        if(sv === 2){ mitig.push('厚重鞋款撐住下盤'); anchors.push('厚重鞋'); mv += 0.1; }
-        if(waistHem && upLen !== '長版'){ mitig.push(`${upHem}收住腰線`); anchors.push('收束下擺'); mv += 0.05; }
-        if(upTop.proportion === 'Boxy' && upLen !== '長版' && upLen !== '短版'){ mitig.push('Boxy 上身方正有稜角'); anchors.push('Boxy'); mv += 0.04; }
-        const veryWide = uv >= 2.5 && lv >= 2.3;
-        if(mv >= 0.08 || (!veryWide && mitig.length)){ v = Math.min(0.94, (veryWide ? 0.83 : 0.86) + mv); good.push(`上下都寬鬆，但${mitig.slice(0, 2).join('、')}，鬆而不散`); }
-        else if(veryWide){ v = mitig.length ? 0.64 : 0.55; warn.push(mitig.length ? `上下都很寬鬆，只有${mitig[0]}，支撐有點弱` : '上下都很寬鬆，又沒有收口、腰線或鞋子份量支撐，整體可能鬆散'); }
-        else{ v = 0.8; good.push('上下都是寬鬆版型，輪廓一致、放鬆'); }
+        if(uv >= 3 && lv >= 3){ v = 0.84; warn.push('上下都是 Oversized，份量堆得比較多，要靠收口、腰線或鞋子收尾'); }
+        else good.push('上下都寬鬆，輪廓放鬆一致');
       }else if(uv <= 1.2 && lv <= 1.2){
         silType = 'sharp';
-        const clean = (axis && ['極簡', '正式'].includes(axis.main)) || (co && ['neutral', 'tonal'].includes(co.kind));
-        const straight = upTop.outline === 'H型' && ['直筒', '微錐'].includes(parts.bottom.outline) && !shorts;
-        v = clean ? 0.92 : straight ? 0.86 : 0.74;
-        if(straight) good.push(`H型上身配${parts.bottom.outline}褲，連續的直線輪廓`);
-        if(clean) good.push('上下俐落合身，線條乾淨'); else if(!straight) warn.push('上下都偏貼身，輪廓比較單薄');
+        if(uv === 0 && lv < 0.5){ v = 0.82; warn.push('上下都偏貼身，輪廓比較單薄'); }
+        else good.push('上下俐落，線條乾淨');
       }else if(d >= 0.8){
-        silType = 'vtop';
-        v = 0.9 + (hw !== null && hw < 1.9 ? 0.04 : 0);
-        good.push('上寬下收，比例清楚');
+        silType = 'vtop'; v = Math.abs(d) >= 2.8 ? 0.84 : 0.9;
+        good.push(lv >= 2 ? '上下都寬鬆，上身份量比較大' : '上寬下窄，比例清楚');
       }else if(d <= -0.8){
-        silType = 'vbottom';
-        const defined = upLen === '短版' || waistHem || (upTop.proportion === 'Boxy' && upLen !== '長版');
-        v = 0.9 + (defined || (sv !== undefined && sv >= 1) ? 0.04 : 0);
-        good.push(defined ? '上窄下寬，上身收短讓腰線清楚' : '上窄下寬，重心落在下身');
+        silType = 'vbottom'; v = Math.abs(d) >= 2.8 ? 0.84 : 0.9;
+        good.push(uv >= 2 ? '上下都寬鬆，下身份量比較大' : '上窄下寬，重心落在下身');
       }else{
         silType = 'even';
-        v = 0.86;
-        const straight = upTop.outline === 'H型' && ['直筒', '微錐'].includes(parts.bottom.outline) && !shorts;
-        if(straight){ v = 0.92; good.push(`H型上身配${parts.bottom.outline}褲，連續的直線輪廓`); }
-        else good.push('上下寬度相近，輪廓一致');
+        good.push('上下寬度相近，輪廓一致');
       }
-      sub.vol = v;
+      sub.bal = v;
     }
-    // 2. 長度與腰線
+    // 2. 輪廓互補：線條的關係（上鬆下收、直線輪廓、上下都外擴）；收口褲、收束／羅紋下擺、Boxy、挺括質感只在這裡算
+    const lt = shorts || !parts.bottom ? undefined : LOW_TAPER[parts.bottom.outline];
+    const upOut = upTop && upTop.outline && upTop.outline !== '無明顯輪廓' ? upTop.outline : null;
+    // Boxy 短版的「方正短」已經在衣長算過（短版拉高腰線），這裡不再當結構重複加分；長版的 Boxy 也不算
+    const boxy = !!upTop && upTop.proportion === 'Boxy' && upLen !== '長版' && upLen !== '短版';
+    const upFlare = ['O型', 'A型'].includes(upOut) || boxy;
+    const waist = waistHem && upLen !== '長版';
+    const stiff = !!upTop && Array.isArray(upTop.finish) && upTop.finish.includes('挺括') && !upTop.finish.includes('柔軟');
+    if(silType && (lt !== undefined || upOut || boxy || waist)){
+      const T = lt === undefined ? 0 : lt;
+      // v5.03：兩件都寬鬆以上（寬鬆＋寬鬆、寬鬆＋Oversized、Oversized＋Oversized）都要有收尾，不再只看分類名稱
+      // 收尾只算「褲口收口」和「收束／羅紋下擺收腰」；Boxy、挺括是上身結構，只小幅加分，不算褲口收尾
+      const ww = silType === 'loose' || (!shorts && uv >= 2 && lv >= 2);
+      const closeBy = [], structBy = [];
+      let c = 0, st = 0;
+      // 支點（anchors）：兩件都寬鬆時撐住輪廓的特徵；同一批每用過一次之後的候選少 1.5 分（pickRoleBatches），避免同幾件被反覆推
+      if(T < 0){ c += -T; closeBy.push(`褲子${parts.bottom.outline}收口`); if(ww && T <= -0.8) anchors.push('收口褲'); }
+      if(waist){ c += 0.5; closeBy.push(`${upHem}收住腰線`); if(ww) anchors.push('收束下擺'); }
+      if(boxy){ st += 0.15; structBy.push('Boxy 上身方正'); if(ww) anchors.push('Boxy'); }
+      if(stiff){ st += 0.1; structBy.push('挺括布料撐住上身'); }
+      // 厚重鞋只在「褲口與鞋」計分；這裡只記成支點，讓同一批不要一直靠厚重鞋撐兩件都寬鬆
+      if(ww && sv === 2 && hw !== null && hw >= 1.9) anchors.push('厚重鞋');
+      let v;
+      if(ww){
+        // 量感越多，要的收尾越多、沒收尾扣得越多：多出來的寬鬆級數 E（寬鬆＋寬鬆 0、寬鬆＋Oversized 1、Oversized＋Oversized 2）
+        const E = Math.min(2, Math.round(Math.max(0, uv - 2) + Math.max(0, lv - 2)));
+        const need = WW_NEED[E], floor = WW_FLOOR[E];
+        if(T > 0 && upFlare){ v = 0.7; warn.push('上下都往外擴，輪廓容易變成一大塊'); }
+        else{
+          v = Math.min(0.92, floor + (0.92 - floor) * Math.min(1, c / need) + 0.16 * st);
+          const how = closeBy.slice(0, 2).join('、') + (structBy.length ? `，${structBy[0]}` : '');
+          if(c >= need) good.push(`上下都寬鬆，但${how}，鬆而不散`);
+          else if(c > 0) good.push(`上下都寬鬆，${how}，有收住一部分`);
+          else warn.push(`上下都寬鬆，又沒有收口或腰線收尾${structBy.length ? `（${structBy.join('、')}只撐住上身）` : ''}，整體可能鬆散`);
+          // 下身比較寬、上身又是 O型／A型外擴：沿用 v5.02「腰線不明顯」的上限，不因為褲子收口就比原本高
+          if(lv > uv && upFlare && !boxy && v > 0.8){ v = 0.8; warn.push(`上身${upOut}外擴配更寬的褲子，腰線不明顯`); }
+        }
+      }else if(silType === 'vtop'){
+        if(T < 0){ v = 0.92; good.push('上鬆下收，輪廓俐落'); }
+        else if(T > 0){ v = 0.76; warn.push('上身寬、褲子又往下外擴，線條不夠收'); }
+        else v = upOut === 'H型' ? 0.88 : 0.86;
+      }else if(silType === 'vbottom'){
+        if(upFlare && !boxy){ v = 0.8; warn.push(`上身${upOut}外擴配寬褲，腰線不明顯`); }
+        else if(waist || boxy || upOut === 'X型'){ v = 0.9; good.push(waist ? `上窄下寬，${upHem}讓腰線清楚` : boxy ? '上窄下寬，Boxy 上身有稜角' : '上窄下寬，X型上身收出腰線'); }
+        else v = T < 0 ? 0.88 : 0.86;
+      }else{
+        // 上下俐落、寬度相近
+        const straight = (upOut === 'H型' || !upOut) && [0, -0.5].includes(T) && lt !== undefined;
+        if(straight && upOut === 'H型'){ v = 0.9; good.push(`H型上身配${parts.bottom.outline}褲，連續的直線輪廓`); }
+        else if(upOut === 'X型') v = 0.88;
+        else if(upFlare && T > 0){ v = 0.76; warn.push('上下都往外擴，輪廓容易變成一大塊'); }
+        else v = straight ? 0.86 : 0.84;
+      }
+      sub.line = v;
+    }
+    // 3. 衣長：短版拉高腰線、長版配寬褲壓腿（收束下擺、Boxy 已在輪廓互補，不再算）
     if(upLen && lv !== null && !shorts){
       let v = 0.8;
-      if(upLen === '長版' && lv >= 2.5){
-        v = sv === 2 ? 0.72 : 0.62;
-        warn.push(sv === 2 ? '長版上身配寬褲，靠厚重鞋撐住比例' : '長版上身配寬褲，腿部比例容易被壓短');
-      }else if(upLen === '長版' && lv < 2.5) v = 0.86;
-      else if(upLen === '短版' && lv >= 2){ v = 0.92; good.push('短版上身拉高腰線，腿看起來比較長'); if(silType !== 'loose') anchors.push('短版'); }
-      else if(upTop.proportion === 'Boxy' && lv >= 2){ v = 0.88; if(silType !== 'loose') good.push('上身方正，配寬褲是寬鬆但有稜角的輪廓'); }
-      else if(waistHem && uv !== null && uv >= 2){ v = 0.86; if(silType !== 'loose') good.push(`${upHem}收住腰線，寬上衣不顯拖沓`); }
+      if(upLen === '長版' && lv >= 2){
+        const narrowLeg = lt !== undefined && lt <= -0.8;
+        v = lv >= 3 ? 0.64 : narrowLeg ? 0.78 : 0.72;
+        if(v < 0.78) warn.push('長版上身配寬褲，腿部比例容易被壓短');
+      }else if(upLen === '長版') v = 0.86;
+      else if(upLen === '短版' && lv >= 2){ v = 0.92; good.push('短版上身拉高腰線，腿看起來比較長'); anchors.push('短版'); }
+      else if(upLen === '短版') v = 0.86;
       sub.len = v;
     }
     // 3. 下盤收尾：褲口寬度 × 鞋型份量
@@ -7669,8 +7746,8 @@
     const outerLayer = parts.outer || (parts.mid && parts.base ? parts.mid : null);
     if(outerLayer){
       const insides = parts.outer ? [parts.mid, parts.base].filter(Boolean) : [parts.base];
-      const ov = upperVolume(outerLayer);
-      const innerMax = Math.max(-1, ...insides.map(it => { const v = upperVolume(it); return v === null ? -1 : v; }));
+      const ov = upperLayerWidth(outerLayer);
+      const innerMax = Math.max(-1, ...insides.map(it => { const v = upperLayerWidth(it); return v === null ? -1 : v; }));
       if(ov !== null && innerMax >= 0){
         if(ov + 0.5 >= innerMax) sub.layer = 0.88;
         else{
@@ -7680,17 +7757,16 @@
         }
       }
     }
-    // 合併：有資料的子項加權平均；資料信心＝有資料的核心子項權重佔比
-    const coreKeys = ['vol', 'len', 'foot', 'cog', 'focus'];
-    // 缺資料的核心子項用中性值 0.86（約等於平均）補上：不加分也不扣分
+    // 合併：核心子項加權平均（缺資料的補中性值，不加分也不扣分）；有外層時再加疊穿寬度，最後除以總權重（有正規化，不會超出範圍）
+    // 資料信心＝有資料的核心子項權重佔比，只決定卡片要不要註明「版型資料不足」，不改分數
+    const coreKeys = ['bal', 'line', 'len', 'foot', 'cog', 'focus'];
     const coreW = coreKeys.reduce((s, k) => s + PROP_W[k], 0) + (sub.layer !== undefined ? PROP_W.layer : 0);
-    let raw = (coreKeys.reduce((s, k) => s + PROP_W[k] * (sub[k] !== undefined ? sub[k] : 0.86), 0) + (sub.layer !== undefined ? PROP_W.layer * sub.layer : 0)) / coreW;
+    const raw = (coreKeys.reduce((s, k) => s + PROP_W[k] * (sub[k] !== undefined ? sub[k] : PROP_NEUTRAL[k]), 0) + (sub.layer !== undefined ? PROP_W.layer * sub.layer : 0)) / coreW;
     const conf = coreKeys.filter(k => sub[k] !== undefined).reduce((s, k) => s + PROP_W[k], 0) / coreKeys.reduce((s, k) => s + PROP_W[k], 0);
     const lowConf = conf < 0.5;
-    // 子項大多落在 0.6–0.95，拉開成 0–1，輪廓好壞才分得出差距（0.72 以下＝0、0.94 以上＝1）
-    const score = clamp01((raw - 0.72) / 0.22);
-    const known = ['vol', 'foot', 'layer'].filter(k => sub[k] !== undefined).length;
-    return { score, raw, good, warn, heroes, uv, lv, hw, sv, shorts, silType, known, sub, conf, lowConf, anchors: [...new Set(anchors)] };
+    const score = clamp01((raw - PROP_LO) / PROP_SPAN);
+    const known = ['bal', 'foot', 'layer'].filter(k => sub[k] !== undefined).length;
+    return { score, raw, good, warn, heroes, uv, lv, hw, sv, shorts, silType, volType: silType, lineType: silType ? lineType : null, known, sub, conf, lowConf, anchors: [...new Set(anchors)] };
   }
 
   // ---- 顏色（配色邏輯）----
@@ -7715,17 +7791,18 @@
     return (a.suitWith === b.id || b.suitWith === a.id) && isUpperSlot(slotOf(a)) && isUpperSlot(slotOf(b));
   }
   function layerPairCompat(under, over){
-    if(!under || !over) return { status: 'ok', reasons: [], via: [] };
+    if(!under || !over) return { status: 'ok', reasons: [], via: [], cautions: [] };
     // 內膽裝進它自己的外殼：不套用「外套在裡面」、厚度、版型的疊穿規則
-    if(isDetachableSet(under, over)) return { status: 'ok', reasons: [], via: [`「${under.name}」當內膽裝進「${over.name}」`] };
-    if(under.virtual) return { status: 'ok', reasons: [], via: [] };   // 衣櫃外建議的內搭＝薄的圓領內著
+    if(isDetachableSet(under, over)) return { status: 'ok', reasons: [], via: [`「${under.name}」當內膽裝進「${over.name}」`], cautions: [] };
+    if(under.virtual) return { status: 'ok', reasons: [], via: [], cautions: [] };   // 衣櫃外建議的內搭＝薄的圓領內著
     const UT = garmentTypesOf(under), OT = garmentTypesOf(over);
     const UN = necklinesOf(under), ON = necklinesOf(over);
     const UNs = UN.length ? UN : [''], ONs = ON.length ? ON : [''];
     let best = null;
     for(const U of UT) for(const O of OT) for(const un of UNs) for(const on of ONs){
       const r = layerPairOne(under, over, U, O, un, on);
-      if(!best || WL_RANK[r.status] < WL_RANK[best.status]){ best = { ...r, U, O, un, on }; if(r.status === 'ok' && U === UT[0] && O === OT[0] && un === UNs[0] && on === ONs[0]) break; }
+      // 同樣狀態時，偏好「提示」較少的穿法（v5.04）
+      if(!best || WL_RANK[r.status] < WL_RANK[best.status] || (r.status === best.status && r.cautions.length < best.cautions.length)){ best = { ...r, U, O, un, on }; if(r.status === 'ok' && !r.cautions.length && U === UT[0] && O === OT[0] && un === UNs[0] && on === ONs[0]) break; }
     }
     // 用到的不是主要穿法（排第一的）時，說明用哪種穿法才成立
     const via = [];
@@ -7736,10 +7813,31 @@
       return bits.length ? `「${it.name}」${bits.join("、")}` : "";
     };
     [word(under, best.U, best.un, UT, UN), word(over, best.O, best.on, OT, ON)].forEach(x => { if(x) via.push(x); });
-    return { status: best.status, reasons: best.reasons, via };
+    return { status: best.status, reasons: best.reasons, via, cautions: best.status === 'ok' || best.status === 'special' ? best.cautions : [] };
+  }
+  // 胸寬（平量）疊穿分級（v5.04）：差＝裡面胸寬 − 外面胸寬，單位公分
+  // 提示（caution）＝穿得進、只是偏緊或要敞開，只在卡片上提醒、不扣分；特殊（special）才扣分；超過上限＝疊不進去
+  // 沒有彈性、袖窿、布料厚度的紀錄，數字只能當粗略判斷
+  const CHEST_RULE = {
+    tightFrom: -2,     // 差距大於這個值（裡面只比外面小不到 2 公分）才提示「偏緊」
+    openCaut: 2,       // 敞開式外層：差 ≤2 沒事；2～openNo 提示「建議敞開穿」
+    openNo: 7,         // 敞開式外層：超過就疊不進去（v5.03 是 6）
+    baseCaut: 2, baseNo: 4,       // 套頭外層（一般）：≤2 提示；2～4 特殊；>4 疊不進去
+    bigFrom: 66, bigTo: 67,       // 外層胸寬 66→67 公分之間線性過渡，避免在門檻前後突然跳級
+    bigCaut: 5, bigNo: 5,         // 外層胸寬 ≥67：差 ≤5 提示；>5 疊不進去
+    knitCaut: 4, knitNo: 5        // 外層是針織衫（以衣物類型當彈性的粗略代理）：≤4 提示；4～5 特殊；>5 疊不進去
+  };
+  function chestLimits(over, O, openOver){
+    const R = CHEST_RULE;
+    if(openOver) return { caut: R.openCaut, no: R.openNo };
+    const oc = sizeOf(over, 'chest');
+    const r = oc === null ? 0 : Math.max(0, Math.min(1, (oc - R.bigFrom) / (R.bigTo - R.bigFrom)));
+    let caut = R.baseCaut + (R.bigCaut - R.baseCaut) * r, no = R.baseNo + (R.bigNo - R.baseNo) * r;
+    if(O === '針織衫'){ caut = Math.max(caut, R.knitCaut); no = Math.max(no, R.knitNo); }
+    return { caut, no };
   }
   function layerPairOne(under, over, U, O, un, on){
-    const no = [], sp = [];
+    const no = [], sp = [], ct = [];
     const nu = itemDesc(under), no2 = itemDesc(over);
     // 1. 穿著順序（服裝類型）
     if(O === '外套'){
@@ -7753,6 +7851,8 @@
     }else if(U === '開襟衫'){
       if(O === '襯衫' && layersOf(over).includes('outer')) sp.push('開襟衫穿在襯衫外套裡');
       else no.push(`開襟衫不適合穿在${no2}裡面（開襟衫通常穿在外面）`);
+    }else if(O === '背心' && layersOf(over).includes('outer') && (TEE_LIKE.includes(U) || U === 'Polo')){
+      // 前開的背心外套（層次有「外層」）：穿在 T 恤、長袖T、Polo 外面是常規穿法，不算兩件 T 疊穿（v5.04）
     }else if(['T恤', '背心', '機能衫'].includes(O)){
       if(U === '長袖T' && O !== '背心') sp.push(`長袖T 穿在短袖${no2}裡（疊穿造型）`);
       else if(['背心', '機能衫'].includes(U) && O !== '背心') {}   // 背心、排汗衫當貼身內著＝常規
@@ -7792,21 +7892,26 @@
     // 4. 版型：裡面比外面寬大；兩件寬大的套頭上衣肩袖容易堆積
     // 不只看寬鬆程度：前面敞開穿的外層（外套、開襟衫、可當外層的襯衫）容得下多一級的版型差
     const fu = FIT_VOL[under.fit], fo = FIT_VOL[over.fit];
-    const openOver = O === '外套' || O === '開襟衫' || (O === '襯衫' && layersOf(over).includes('outer'));
+    // 背心：層次有「外層」的（前開拉鍊／釦的背心外套）視同敞開式外層；套頭背心不是（v5.04）
+    const openOver = O === '外套' || O === '開襟衫' || ((O === '襯衫' || O === '背心') && layersOf(over).includes('outer'));
     // 外層是落肩／插肩：肩部空間足，版型差放寬一級（微落肩放寬半級）；裡面也是落肩就不放寬
     const roomy = under.shoulderType === '落肩' ? 0 : ['落肩', '插肩'].includes(over.shoulderType) ? 1 : over.shoulderType === '微落肩' ? 0.5 : 0;
     const fd = fu !== undefined && fo !== undefined ? fu - fo - roomy : null;
     // 兩件都有胸寬（平量）時用實際數字判斷，取代版型推估
     const cd = sizeDiff(under, over, 'chest');
     if(cd !== null){
-      if(cd > (openOver ? 6 : 0)) no.push(`裡面的${nu}胸寬比外面的${no2}大 ${cd} 公分，疊不進去`);
-      else if(cd > (openOver ? 2 : -2)) sp.push(openOver ? `裡面的${nu}比外面的${no2}寬，${no2}建議敞開穿` : `${nu}和${no2}胸寬只差 ${-cd} 公分，疊起來偏緊`);
+      const lim = chestLimits(over, O, openOver);
+      if(cd > lim.no) no.push(`裡面的${nu}胸寬比外面的${no2}大 ${+cd.toFixed(1)} 公分，疊不進去`);
+      else if(openOver){
+        if(cd > CHEST_RULE.openCaut) ct.push(`裡面的${nu}比外面的${no2}寬 ${+cd.toFixed(1)} 公分，${no2}建議敞開穿`);
+      }else if(cd > lim.caut) sp.push(`裡面的${nu}比外面的${no2}寬 ${+cd.toFixed(1)} 公分，疊起來會緊、容易鼓起`);
+      else if(cd > CHEST_RULE.tightFrom) ct.push(cd > 0 ? `裡面的${nu}比外面的${no2}寬 ${+cd.toFixed(1)} 公分，疊起來偏緊` : `${nu}和${no2}胸寬只差 ${+(-cd).toFixed(1)} 公分，疊起來偏緊`);
     }
     else if(fd !== null && fd >= (openOver ? 3 : 2)) no.push(`裡面的${nu}（${under.fit}）比外面的${no2}（${over.fit}）寬大`);
     else if(fd !== null && fd >= 2) sp.push(`裡面的${nu}比外面的${no2}寬，${no2}建議敞開穿`);
     else if(fd !== null && fd >= 1 && !openOver && O !== '背心') sp.push(O === '襯衫' ? `裡面的${nu}比${no2}寬一點，襯衫建議敞開穿` : `裡面的${nu}比外面的${no2}寬一點，下擺和袖口容易鼓起`);
     const shd = sizeDiff(under, over, 'shoulder');
-    if(shd !== null && shd >= 3 && !openOver) sp.push(`裡面的${nu}肩線比外面寬 ${shd} 公分，肩膀會堆起來`);
+    if(shd !== null && shd >= 3 && !openOver) ct.push(`裡面的${nu}肩線比外面寬 ${+shd.toFixed(1)} 公分，肩膀可能會堆起來`);   // v5.04：單看肩寬差不判特殊，只提示
     else if(O !== '外套' && O !== '襯衫' && fu >= 3 && fo >= 3 && (['O型', 'A型'].includes(under.outline) || under.proportion === 'Boxy')) sp.push('兩件都很寬大，肩袖容易堆積');
     // 肩線（兩件都有肩寬數字時已用數字判斷）：裡面明顯落肩又寬鬆，外面是合身正肩 → 肩線卡住
     if(shd === null && under.shoulderType === '落肩' && fu >= 2 && over.shoulderType === '正肩' && fo !== undefined && fo <= 1){
@@ -7822,7 +7927,7 @@
         if(su !== null && so !== null && su - so >= 1.5) no.push(`${nu}的袖子比${no2}的袖口寬，塞不進去`);
       }
     }
-    return { status: no.length ? 'no' : sp.length ? 'special' : 'ok', reasons: no.length ? no : sp };
+    return { status: no.length ? 'no' : sp.length ? 'special' : 'ok', reasons: no.length ? no : sp, cautions: ct };
   }
   // 前面敞開穿的外層：外套、開襟衫、可當外層的襯衫
   function isOpenLayer(it){
@@ -7844,9 +7949,10 @@
     if(parts.base && parts.mid) pairs.push([parts.base, parts.mid]);
     if(parts.outer && (parts.mid || parts.base)) pairs.push([parts.mid || parts.base, parts.outer]);
     let status = 'ok';
-    const reasons = [], via = [];
+    const reasons = [], via = [], cautions = [];
     pairs.forEach(([u, o]) => {
       const r = layerPairCompat(u, o);
+      if(r.status !== 'no' && r.cautions) cautions.push(...r.cautions);
       if(r.status === 'no') status = 'no';
       else if(r.status === 'special' && status === 'ok') status = 'special';
       if(r.status !== 'ok') reasons.push(...r.reasons);
@@ -7860,7 +7966,7 @@
         reasons.push(`三層都穿，外面的${itemDesc(parts.outer)}又偏合身，裡面兩層偏厚，手臂和肩膀活動不方便`);
       }
     }
-    return { status, reasons: [...new Set(reasons)], via: [...new Set(via)] };
+    return { status, reasons: [...new Set(reasons)], via: [...new Set(via)], cautions: status === 'no' ? [] : [...new Set(cautions)] };
   }
   const WEAR_SPECIAL_PEN = 5;
 
@@ -8457,7 +8563,7 @@
     if(parts.bottom) shapeBits.push(`下身 ${shapeWord(parts.bottom)}${s.pr.hw !== null && s.pr.hw !== undefined ? `（${hemWord(s.pr.hw)}）` : ''}`);
     if(parts.shoes && parts.shoes.shoeVolume) shapeBits.push(`鞋 ${parts.shoes.shoeVolume}`);
     const shapeNote = s.pr.good.filter(t => !t.includes('主角')).concat(s.pr.warn.filter(t => !t.includes('主角'))).slice(0, 2).join('；');
-    const silLabel = s.pr.silType ? `【${SIL_TYPE_LABEL[s.pr.silType]}】` : '';
+    const silLabel = s.pr.silType ? `【${silLabelOf(s.pr)}】` : '';
     const shapeText = silLabel + (shapeBits.length ? shapeBits.join('・') : '版型資料不足') + (shapeNote ? `。${shapeNote}` : '') + (s.pr.lowConf ? '（版型資料不足，比例僅供參考）' : '');
     // 搭配理由
     const reasons = [];
@@ -8803,11 +8909,13 @@
   // 活化少穿／探索新組合挑的時候，排除「主角不符合風格」或「有單品明顯不搭風格主軸」的組合（指定的單品除外）
   // 風格「避免」的組合：活化少穿不挑；探索新組合只收「方向明確、只有一件刻意混搭」的
   // （刻意混搭的那一件本來就跟主軸遠，探索新組合不因它算「明顯不搭」；其他單品仍要貼近主軸）
-  const styleOkForRole = (c, role) => {
+  // v5.02：探索新組合的「風格偏離放寬」門檻改成相對值＝這批候選比例分的前 25%（每次產生時由 pickRoleBatches 設定）
+  let exploreRelaxPr = 0.85;
+  const styleOkForRole = (c, role, strict) => {
     const st = c.s.st, mix = role === 'explore' && st.mixOk;
     let off = (st.off || []).filter(it => !(mix && st.culprit && it.id === st.culprit.id));
-    // v5.00：探索新組合時，輪廓與比例很好（≥0.85）就接受一件風格比較遠、但不是「避免」的單品
-    if(role === 'explore' && off.length === 1 && c.s.pr.score >= 0.85 && !(st.clashes || []).some(p => p.some(it => it.id === off[0].id))) off = [];
+    // 探索新組合時，比例分在這批候選前 25% 就接受一件風格比較遠、但不是「避免」、也不是主角的單品
+    if(!strict && role === 'explore' && off.length === 1 && c.s.pr.score >= exploreRelaxPr && !isHero(off[0]) && !(st.clashes || []).some(p => p.some(it => it.id === off[0].id))) off = [];
     return !(st.offHeroes || []).length && !off.length && (!(st.clashes || []).length || mix);
   };
   // 先在分數相近的裡面找符合風格的；沒有就從整個候選池拿分數最高的幾套符合風格的；都沒有才放寬
@@ -8821,8 +8929,10 @@
     const wsum = ((wg.habit || 0) + wg.style + wg.fit + wg.color + wg.material + wg.like) || 1;
     const likeW = Math.max(wg.like, 10);
     const favScore = c => T(c) + 2 * likeW / wsum * 100 * c.s.comp.like;   // 喜愛度權重放大 3 倍
+    // v5.02：比例好、容許一件風格稍遠的組合（風格偏離放寬）本身就是一種探索，和「這頁還沒出現的主風格」一樣 +0.2
     const exploreScore = (c, pageMains) => outfitNovelty(c, seenPairs)
       + (c.s.st.axis.second ? 0.15 : 0) + (c.type === 'mix' ? 0.1 : 0)
+      + (styleOkForRole(c, 'explore') && !styleOkForRole(c, 'explore', true) ? 0.2 : 0)
       + (c.s.st.axis.main && !pageMains.has(c.s.st.axis.main) ? 0.2 : 0);
     let maxUse = 2;
     const okUse = c => DIFF_ROLES.every(r => !c.parts[r] || lockedIds.has(c.parts[r].id) || (uses[c.parts[r].id] || 0) < maxUse);
@@ -8830,14 +8940,18 @@
     // v5.00：同一個輪廓支點（短版、收口褲、厚重鞋、收束下擺、Boxy）在這一批每用過一次，之後的候選少 1.5 分，避免同幾件被反覆推
     const usedAnchors = {};
     const T = c => c.total - ((c.s && c.s.pr && c.s.pr.anchors) || []).reduce((p, a) => p + 1.5 * (usedAnchors[a] || 0), 0);
-    // v5.00：每頁 3 套的輪廓類型盡量不同（搭配設定可以關掉）；只在分數差不多的候選裡挑
-    let pageSils = new Set();
-    const silPref = (arr, tol) => {
-      if(!outfitSettings.silDiverse || !pageSils.size || !arr.length) return arr;
-      const bt = Math.max(...arr.map(T));
-      const a = arr.filter(c => c.s && !pageSils.has(c.s.pr.silType) && T(c) >= bt - tol);
-      return a.length ? a : arr;
+    // v5.02：每頁至少 2 種輪廓（量感關係＋褲管線條，例如「上下皆寬・收口」和「上下皆寬・直筒」算不同；搭配設定可以關掉）
+    // 這頁已經有兩種就不再干預；要換時，只在比原本要挑的那套低 tol 分以內的候選裡換（最愛／經典 3 分，活化少穿／探索 5 分）
+    let pageKeys = new Set();
+    const silPick = (arr, f, tol) => {
+      const p0 = best(arr, f);
+      if(!p0 || !outfitSettings.silDiverse || pageKeys.size !== 1 || !pageKeys.has(silKeyOf(p0.s && p0.s.pr))) return p0;
+      const alt = arr.filter(c => c.s && silKeyOf(c.s.pr) && !pageKeys.has(silKeyOf(c.s.pr)) && T(c) >= T(p0) - tol);
+      return alt.length ? best(alt, f) : p0;
     };
+    // 探索新組合的風格放寬門檻：這批候選比例分的第 75 百分位
+    const prSorted = sorted.map(c => (c.s && c.s.pr) ? c.s.pr.score : 0).sort((a, b) => a - b);
+    exploreRelaxPr = prSorted.length ? prSorted[Math.min(prSorted.length - 1, Math.floor(prSorted.length * 0.75))] : 0.85;
     for(const [minDiff, mu] of [[3, 2], [2, 2], [1, 2], [1, 4]]){
       maxUse = mu;
       while(chosen.length < n){
@@ -8847,28 +8961,30 @@
         // 活化少穿／探索新組合：這一段沒有符合風格的組合時，先放寬「差異度」再找，不要直接拿風格不符的
         if(role !== 'classic' && mu !== 4 && !pool.some(c => styleOkForRole(c, role))) break;
         const top = Math.max(...pool.map(T));
-        pageSils = new Set(chosen.slice(Math.floor(chosen.length / 3) * 3).map(c => c.s && c.s.pr.silType).filter(Boolean));
+        pageKeys = new Set(chosen.slice(Math.floor(chosen.length / 3) * 3).map(c => silKeyOf(c.s && c.s.pr)).filter(Boolean));
         let pick, pickRole = role;
         if(role === 'classic'){
           // 經典變化：從你喜歡的紀錄換掉幾件的組合裡挑；沒有就改用「最愛」
-          const cl = silPref(pool.filter(c => c.classicFrom), 8);
-          if(cl.length) pick = best(cl, T);
-          else { pick = best(silPref(pool, 8), favScore); pickRole = 'fav'; }
+          const cl = pool.filter(c => c.classicFrom);
+          if(cl.length) pick = silPick(cl, T, 3);
+          else { pick = silPick(pool, favScore, 3); pickRole = 'fav'; }
         }
-        else if(role === 'fav') pick = best(silPref(pool, 8), favScore);
+        else if(role === 'fav') pick = silPick(pool, favScore, 3);
         else if(role === 'rare'){
           // 活化少穿也要符合風格：主角沒有這套的風格、或有單品明顯不搭的不挑（全都不符合時才放寬）
           const near0 = pool.filter(c => T(c) >= top - 15);
-          const near = silPref(pickStyleOk(near0, pool, 'rare'), 15);
-          pick = best(near, c => outfitRarity(c, ctx) + T(c) / 1000);
+          const near = pickStyleOk(near0, pool, 'rare');
+          pick = silPick(near, c => outfitRarity(c, ctx) + T(c) / 1000, 5);
         }else{
           const page = Math.floor(chosen.length / 3);
           const pageMains = new Set(chosen.slice(page * 3).map(c => c.s.st.axis.main).filter(Boolean));
           // 特殊搭配在探索新組合不扣分
           const exT = c => T(c) + exploreBack(c.s);
           const near0 = pool.filter(c => exT(c) >= top - 18);
-          const near = silPref(pickStyleOk(near0, pool, 'explore'), 18);
-          pick = best(near, c => exploreScore(c, pageMains) + exT(c) / 1000);
+          const near = pickStyleOk(near0, pool, 'explore');
+          pick = silPick(near, c => exploreScore(c, pageMains) + exT(c) / 1000, 5);
+          // 記錄這套有沒有用到「風格偏離放寬」（只給卡片說明和測試用，不存檔）
+          pick.styleRelax = styleOkForRole(pick, 'explore') && !styleOkForRole(pick, 'explore', true);
         }
         chosen.push(pick);
         pick.batchRole = pickRole;
@@ -8906,7 +9022,8 @@
       }
       const ax = o.s.st.axis;
       const mix = ax.second ? `風格 ${ax.main}×${ax.second}` : '';
-      return [fresh.length ? `沒一起穿過：${fresh.join('、')}` : '', mix].filter(Boolean).join('；') || '和你平常的組合不太一樣';
+      const relax = o.styleRelax && o.s.st.off && o.s.st.off[0] ? `比例好，容許${itemDesc(o.s.st.off[0])}風格稍遠` : '';
+      return [fresh.length ? `沒一起穿過：${fresh.join('、')}` : '', mix, relax].filter(Boolean).join('；') || '和你平常的組合不太一樣';
     }
     return '';
   }
@@ -9069,9 +9186,44 @@
         if(bestIt) P.push(bestIt.it);
       });
     };
-    cover(bottoms, bottomsP, 'bottom', it => it.outline || null);
-    cover(shoes, shoesP, 'shoes', it => it.shoeVolume || null);
+    // v5.03：褲子保底改成「寬鬆程度 × 褲管輪廓」；沒填鞋型份量的鞋自己算一組（補好資料後就會回到正常分組）
+    const bottomsSeed = new Set(bottomsP), shoesSeed = new Set(shoesP);
+    cover(bottoms, bottomsP, 'bottom', it => it.outline ? (it.fit || '?') + '|' + it.outline : null);
+    cover(shoes, shoesP, 'shoes', it => it.shoeVolume || '未填');
+    // v5.02：上衣也保底：每種「寬鬆程度 × 輪廓大類 × 衣長」至少一件進候選池（輪廓大類：直線 H／外擴 A·O／收腰 X·T／Boxy）
+    const upLineGroup = it => it.proportion === 'Boxy' ? 'Boxy' : ['A型', 'O型'].includes(it.outline) ? '外擴' : ['X型', 'T型'].includes(it.outline) ? '收腰' : '直線';
+    const basesSeed = new Set(basesP);
+    cover(bases, basesP, 'base', it => it.fit ? [it.fit, upLineGroup(it), ['短版', '長版'].includes(it.garmentLen) ? it.garmentLen : '一般'].join('|') : null);
+
     const midsP = pool(mids, 'mid', 2, 1), outersP = pool(outers, 'outer', 3, 2);
+    // v5.03：中層、外套也保底：每種「寬鬆程度 × 輪廓大類」至少一件進候選池（原本只取每個風格的前幾名，完全不看輪廓）
+    const midsSeed = new Set(midsP), outersSeed = new Set(outersP);
+    const layerKey = it => it.fit ? it.fit + '|' + upLineGroup(it) : null;
+    cover(mids, midsP, 'mid', layerKey);
+    cover(outers, outersP, 'outer', layerKey);
+    // 保底進來的單品（上衣、褲子、鞋、中層、外套）：之後每一段刪減（配對前 90、疊穿前 220、最後 400）都至少留下它分數最高的一組，才真的有機會被評比
+    const coverItems = [
+      ...basesP.filter(it => !basesSeed.has(it)).map(it => ['base', it]),
+      ...bottomsP.filter(it => !bottomsSeed.has(it)).map(it => ['bottom', it]),
+      ...shoesP.filter(it => !shoesSeed.has(it)).map(it => ['shoes', it]),
+      ...midsP.filter(it => !midsSeed.has(it)).map(it => ['mid', it]),
+      ...outersP.filter(it => !outersSeed.has(it)).map(it => ['outer', it]),
+    ];
+    // 候選池大小與各段單品（測試、除錯用；不存檔）
+    ctx.poolSize = { bases: basesP.length, bottoms: bottomsP.length, shoes: shoesP.length, mids: midsP.length, outers: outersP.length, cover: coverItems.length };
+    ctx.poolIds = [...basesP, ...bottomsP, ...shoesP, ...midsP, ...outersP].map(it => it.id);
+    const keepCover = (all, kept) => {
+      if(!coverItems.length) return kept;
+      const has = new Set();
+      kept.forEach(c => ['base', 'bottom', 'shoes', 'mid', 'outer'].forEach(r => { if(c.parts[r]) has.add(r + ':' + c.parts[r].id); }));
+      const add = [];
+      coverItems.forEach(([r, it]) => {
+        if(has.has(r + ':' + it.id)) return;
+        const c = all.find(x => x.parts[r] && x.parts[r].id === it.id);   // all 已照分數排好，找到的就是它分數最高的一組
+        if(c && !add.includes(c)){ add.push(c); ['base', 'bottom', 'shoes', 'mid', 'outer'].forEach(rr => { if(c.parts[rr]) has.add(rr + ':' + c.parts[rr].id); }); }
+      });
+      return add.length ? kept.concat(add) : kept;
+    };
     // 外殼進了候選池，它的內膽也放進中層候選（才組得出「外殼＋內膽」）
     outersP.forEach(o => { const l = linerOf(o); if(l && mids.includes(l) && !midsP.includes(l)) midsP.push(l); });
     const hasLockedLayers = p => lockedLayered.every(it => ['base', 'mid', 'outer'].some(r => p[r] && p[r].id === it.id));
@@ -9099,7 +9251,7 @@
       }));
       pairs.sort((a, b) => b.total - a.total);
       // 有鎖定上身層次或套裝時，配對階段先不砍太多
-      pairs = capTop(pairs, lockedLayered.length || ctx.suit === 'yes' ? 400 : 90, 8, ['base', 'bottom']);
+      pairs = keepCover(pairs, capTop(pairs, lockedLayered.length || ctx.suit === 'yes' ? 400 : 90, 8, ['base', 'bottom']));
       // ---- Step 4：層次（不強迫；只能內搭的上身才一定要加一層）----
       const midOpts = [null, ...midsP], outerOpts = requireOuter ? outersP : [null, ...outersP];
       let layered = [];
@@ -9120,7 +9272,7 @@
         layered.push(quick(p));
       })));
       layered.sort((a, b) => b.total - a.total);
-      layered = capTop(layered, 220, 14, ['base', 'bottom', 'mid', 'outer']);
+      layered = keepCover(layered, capTop(layered, 220, 14, ['base', 'bottom', 'mid', 'outer']));
       // ---- Step 5：鞋 ----
       const full = [];
       layered.forEach(l => shoesP.forEach(shoe => {
@@ -9144,7 +9296,8 @@
       return { outfits: [], missing: [], conflicts: ['鎖定的單品沒辦法組成一套（例如只能內搭的單品需要再有中層或外層）'], ctx };
     }
     finalCands.sort((a, b) => b.total - a.total);
-    finalCands = finalCands.slice(0, 400);
+    finalCands = keepCover(finalCands, finalCands.slice(0, 400)).sort((a, b) => b.total - a.total);
+    ctx.finalIds = [...new Set(finalCands.flatMap(c => ['base', 'bottom', 'shoes', 'mid', 'outer'].filter(r => c.parts[r]).map(r => c.parts[r].id)))];   // 最後候選用到的單品（測試、除錯用）
     // ---- 經典變化：拿你評 4–5 星的紀錄，換掉 1–2 件（冷卻中的那幾件一定換），換成同部位、顏色和風格相近的單品 ----
     if(tasteOn(ctx)){
       const pools = { base: bases, mid: mids, outer: outers, bottom: bottoms, shoes };
@@ -9321,7 +9474,7 @@
         if(s2.co.harmony.status === 'fail') return null;   // 還是不通過 → 不給
         parts = fixed; s = s2;
       }
-      const o = { parts, list: partsList(parts), total: s.total, comp: s.comp, s, type: c.type, batchRole: c.batchRole, classicFrom: c.classicFrom, classicSwap: c.classicSwap, colorFix: c.colorFix };
+      const o = { parts, list: partsList(parts), total: s.total, comp: s.comp, s, type: c.type, batchRole: c.batchRole, classicFrom: c.classicFrom, classicSwap: c.classicSwap, colorFix: c.colorFix, styleRelax: !!c.styleRelax };
       if(c.batchRole === 'explore') o.total += exploreBack(s);   // 探索新組合不扣特殊搭配分、刻意混搭不扣風格衝突分
       if(s.wl.status === 'no'){ if(lockedInner && parts.inner === lockedInner) ctx.lockedInnerNo = s.wl.reasons; return null; }   // 補上內搭後才變成不合理的，不給
       o.report = lookReport(o, ctx);
@@ -9614,7 +9767,7 @@
           <p class="otColor"><span class="opacity-50">配色邏輯</span> ${escapeHtml(rp.colorText)}</p>
           ${o.colorCheck ? `<p class="otColorCheck text-[11px] mt-0.5"><span class="opacity-50">配色檢查</span> ${o.colorCheck.status === 'pass' ? '<span style="color:var(--sage);font-weight:600;">✓ 通過</span>' : `<span style="color:#b8901f;font-weight:600;">⚠ 警告</span> ${escapeHtml(o.colorCheck.issues.map(x => x.text).join('；'))}`}${o.colorFix ? `<span class="opacity-60">（已把${escapeHtml(itemDesc(o.colorFix.from))}換成${escapeHtml(itemDesc(o.colorFix.to))}）</span>` : ''}</p>` : ''}
           <p class="otShape"><span class="opacity-50">輪廓與比例</span> ${escapeHtml(rp.shapeText)}</p>
-          ${o.wearLogic && (o.wearLogic.status === 'special' || o.wearLogic.via.length) ? `<p class="otWearLogic text-[11px]"><span class="opacity-50">穿法</span> ${o.wearLogic.status === 'special' ? `<span style="color:#b8901f;font-weight:600;">特殊搭配</span> ${escapeHtml(o.wearLogic.reasons.join('；'))}` : ''}${o.wearLogic.via.length ? `${o.wearLogic.status === 'special' ? '；' : ''}${escapeHtml(o.wearLogic.via.join('；'))}` : ''}</p>` : ''}
+          ${o.wearLogic && (o.wearLogic.status === 'special' || o.wearLogic.via.length || (o.wearLogic.cautions || []).length) ? `<p class="otWearLogic text-[11px]"><span class="opacity-50">穿法</span> ${o.wearLogic.status === 'special' ? `<span style="color:#b8901f;font-weight:600;">特殊搭配</span> ${escapeHtml(o.wearLogic.reasons.join('；'))}` : ''}${o.wearLogic.via.length ? `${o.wearLogic.status === 'special' ? '；' : ''}${escapeHtml(o.wearLogic.via.join('；'))}` : ''}${(o.wearLogic.cautions || []).length ? `${o.wearLogic.status === 'special' || o.wearLogic.via.length ? '；' : ''}<span class="opacity-70">提示：${escapeHtml(o.wearLogic.cautions.join('；'))}</span>` : ''}</p>` : ''}
           ${o.dayPlan ? `<p class="otDayPlan"><span class="opacity-50">溫差</span> ${escapeHtml(o.dayPlan)}</p>` : ''}
           ${o.innerNote ? `<p class="otInnerNote"><span class="opacity-50">內搭</span> ${escapeHtml(o.innerNote)}${o.parts.inner.virtual ? '（衣櫃外建議）' : ''}</p>` : ''}
           ${o.sockNote ? `<p class="otSockNote"><span class="opacity-50">襪子</span> ${escapeHtml(o.sockNote)}${o.parts.socks.virtual ? '（衣櫃外建議）' : ''}</p>` : ''}
@@ -9753,7 +9906,7 @@
   let compatStyle = null;
   const outfitSecOpen = new Set();   // 搭配設定裡展開中的區塊（重畫時保留）
   // 版本標記：確認手機上開的是不是最新版（每次改版更新）
-  const APP_VERSION = '2026-12-03 v5.01（版型導向評分、可收束形態）';
+  const APP_VERSION = '2026-12-04 v5.04（疊穿胸寬分級、褲口寬 23.5 公分）';
   const ACCENT_MODE_INFO = {
     habit: { label: '照我的習慣', desc: '依穿搭紀錄裡有亮色點綴的比例，控制每批出現幾套（預設）' },
     free: { label: '自由搭配', desc: '不限制次數，配色檢查通過就可以用' },
@@ -9800,7 +9953,7 @@
         </div>`).join('')}
       <button id="owReset" type="button" class="btn-press text-[11px] underline" style="color:var(--thread-soft);">恢復預設權重</button>
       ${outfitSettings.prevWeights ? `<p class="text-[11px] mt-2 leading-relaxed" style="color:rgba(244,239,227,0.55);">v5.00 起改成版型導向的權重。你之前的權重是 ${Object.keys(DEFAULT_OUTFIT_WEIGHTS).map(k => `${OUTFIT_WEIGHT_LABELS[k].slice(0, 2)} ${outfitSettings.prevWeights[k]}`).join('・')}。</p><button id="owPrev" type="button" class="btn-press text-[11px] underline" style="color:var(--thread-soft); min-height:36px;">改回我之前的權重</button>` : ''}
-      <label class="flex items-start gap-2 mt-3 text-xs" style="color:var(--paper); min-height:44px;"><input id="osSilDiverse" type="checkbox" class="mt-0.5" style="width:18px; height:18px; accent-color:var(--thread);" ${outfitSettings.silDiverse ? 'checked' : ''}><span>每頁 3 套的輪廓類型盡量不同<span class="block text-[11px] mt-0.5" style="color:rgba(244,239,227,0.5);">例如一套上寬下窄、一套寬度相近、一套上下皆寬；只在分數差不多的組合裡換，不會為了不同而推差的。</span></span></label>
+      <label class="flex items-start gap-2 mt-3 text-xs" style="color:var(--paper); min-height:44px;"><input id="osSilDiverse" type="checkbox" class="mt-0.5" style="width:18px; height:18px; accent-color:var(--thread);" ${outfitSettings.silDiverse ? 'checked' : ''}><span>每頁 3 套的輪廓類型盡量不同<span class="block text-[11px] mt-0.5" style="color:rgba(244,239,227,0.5);">每頁至少兩種，例如「上下皆寬・收口」和「上寬下窄・直筒」；只在分數差 3～5 分以內的組合裡換，不會為了不同而推差的。</span></span></label>
       </div></details>
       <div style="border-top:1px solid rgba(244,239,227,0.1);">
       ${oSec('compat', '風格相容表', `${Object.keys(outfitSettings.styleCompat || {}).length ? '有自訂' : '預設'}`)}
