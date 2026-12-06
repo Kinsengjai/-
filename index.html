@@ -6358,6 +6358,18 @@
     if(t.length && t.every(x => x === '錢包/卡夾')) return null;
     return 'side';
   }
+  // 無袖（只給小人圖用，不影響評分）：服裝類型有「背心」，或品名有背心／無袖／tank／vest（例如鋪棉背心、工裝背心）
+  function isSleevelessItem(it){
+    if(!it || it.virtual) return false;
+    return garmentTypesOf(it).includes('背心') || /背心|無袖|tank|sleeveless|vest/i.test(it.name || '');
+  }
+  // 鞋子多色：沒有花式、而且有兩個以上顏色時，回傳顏色 hex 清單（主色＝鞋面、第二色＝鞋底或側邊、第三色＝鞋底）；
+  // 舊資料只有一個顏色或沒有顏色時回傳 null，照舊畫單色
+  function shoeColorHexes(it){
+    if(!it || (it.patterns || []).some(p => ['直條紋', '橫條紋', '格紋', '千鳥格', '華夫格', '點點'].includes(p))) return null;
+    const hx = (it.colors || []).map(colorHexOf).filter(Boolean);
+    return hx.length > 1 ? hx.slice(0, 3) : null;
+  }
   function wearFigureParts(entry, defs){
     const ids = entry.itemIds || [];
     const items = ids.map(id => wardrobe.find(w => w.id === id)).filter(Boolean).map(it => sideOfEntry(entry, it));   // 雙面穿：畫那天穿的那面
@@ -6381,20 +6393,23 @@
         const spC = sp && (sp.color || mainC);
         const spFill = sp ? wearFill({ colors: [spC, mainC !== spC ? mainC : null].filter(Boolean), patterns: sp.pattern ? [sp.pattern] : [] }, defs) : null;
         return { layer: u.layer, virtual: !!u.virtual, fill: fill(u.it), short: categoriesOf(u.it).includes('短袖Tee'), splice: sp ? sp.part : null, spFill,
-          shirt: categoriesOf(u.it).includes('襯衫'), high: isHighNeck(u.it), hex: (u.it.colors && u.it.colors.length && colorHexOf(u.it.colors[0])) || '#b9b2a4' };
+          shirt: categoriesOf(u.it).includes('襯衫'), high: isHighNeck(u.it), sleeveless: isSleevelessItem(u.it), hex: (u.it.colors && u.it.colors.length && colorHexOf(u.it.colors[0])) || '#b9b2a4' };
       }),
       bottom: fill(bottom),
       bottomShort: !!(bottom && categoriesOf(bottom).includes('短褲')),
       socks: fill(first('socks')) || (entry.virtualSocks ? wearFill({ colors: [entry.virtualSocks] }, defs) : null),
       socksVirtual: !first('socks') && !!entry.virtualSocks,
       shoes: fill(first('shoes')),
+      shoeHexes: shoeColorHexes(first('shoes')),
       bag: fill(first('bag')),
       bagStyle: bagStyleOf(first('bag')),
     };
   }
-  // 小人形 SVG（扁平可愛風：圓頭不畫頭髮、豆豆眼、腮紅、圓角色塊、無描邊）；viewBox 40×72
+  // 小人形 SVG（扁平可愛風：男生短髮、豆豆眼、腮紅、圓角色塊、無描邊）；viewBox 40×72
   // entry 可以是紀錄或單品 id 陣列；w 小於 40 時視為日曆格子用的簡化版（省略五官）
   const WEAR_FIG_SKIN = '#f6e1cf';
+  const WEAR_FIG_HAIR = '#2f2925';
+  const WEAR_ARM_Y = 23.8;   // 手臂起點（v5.12 往下移 1.6，避免看起來像聳肩）
     function wearFigureSvg(entry, w, h){
     if(Array.isArray(entry)) entry = { itemIds: entry };
     const mini = w < 40;
@@ -6405,6 +6420,8 @@
     let s = '';
     // 圓頭（不畫頭髮）；很淡的邊讓頭在米色底上看得清楚
     s += `<circle cx="20" cy="13.2" r="7.1" fill="${WEAR_FIG_SKIN}" stroke="rgba(15,27,45,0.12)" stroke-width="0.5"/>`;
+    // 男生短髮：蓋住頭頂，前額有短瀏海，兩側到耳上（戴帽子時大多被帽子蓋住，只露出鬢角）
+    s += `<path d="M12.75 14.2 Q12.1 5.6 20 5.5 Q27.9 5.6 27.25 14.2 Q26.7 11 25.2 10.3 Q23.6 11.6 21 10.7 Q19.6 11.7 17.4 10.8 Q15.6 11.4 14.6 10.6 Q13.3 11.6 12.75 14.2 Z" fill="${WEAR_FIG_HAIR}"/>`;
     if(p.hat){
       s += `<path d="M12.4 11.6 Q12.4 3.9 20 3.9 Q27.6 3.9 27.6 11.6 Z" fill="${p.hat}" ${edge}/>`;
       s += r(11.6, 10.4, 18, 2.5, 1.25, p.hat, edge);
@@ -6427,25 +6444,55 @@
     }
     const sockEdge = p.socksVirtual ? 'fill-opacity="0.7" stroke="rgba(15,27,45,0.6)" stroke-width="0.5" stroke-dasharray="1.2 0.8"' : edge;
     if(p.socks) s += r(legL + 0.5, 56.8, legW - 1, 4.4, 1, p.socks, sockEdge) + r(legR + 0.5, 56.8, legW - 1, 4.4, 1, p.socks, sockEdge);
-    if(p.shoes) s += r(13.4, 60.2, 6.4, 3.4, 1.7, p.shoes, edge) + r(20.2, 60.2, 6.4, 3.4, 1.7, p.shoes, edge);
+    if(p.shoes){
+      if(p.shoeHexes){
+        // 多色鞋：鞋面主色；兩色＝下緣鞋底畫第二色；三色＝側邊一道第二色、鞋底第三色（用 clipPath 裁成鞋子的圓角形狀）
+        const hx = p.shoeHexes;
+        [13.4, 20.2].forEach(x => {
+          const cid = 'wshoe' + (++wearPatSeq);
+          defs.push(`<clipPath id="${cid}"><rect x="${x}" y="60.2" width="6.4" height="3.4" rx="1.7"/></clipPath>`);
+          let g = r(x, 60.2, 6.4, 3.4, 0, hx[0]);
+          if(hx.length > 2) g += `<path d="M${x + 1.6} 62.4 L${x + 3.4} 60.2 L${x + 4.9} 60.2 L${x + 3.1} 62.4 Z" fill="${hx[1]}"/>`;
+          g += r(x, 62.35, 6.4, 1.25, 0, hx.length > 2 ? hx[2] : hx[1]);
+          s += `<g clip-path="url(#${cid})">${g}</g>` + r(x, 60.2, 6.4, 3.4, 1.7, 'none', edge);
+        });
+      }else{
+        s += r(13.4, 60.2, 6.4, 3.4, 1.7, p.shoes, edge) + r(20.2, 60.2, 6.4, 3.4, 1.7, p.shoes, edge);
+      }
+    }
     // 上身：最外層畫整件；外套或中層會敞開，露出裡面一層（再裡面一層畫成更窄的一條）
     const u = p.upper;
+    const A = WEAR_ARM_Y;
+    const bareArm = x => r(x + 0.4, A, 2.8, 15.2, 1.4, WEAR_FIG_SKIN) + `<circle cx="${x + 1.8}" cy="${A + 16}" r="1.35" fill="${WEAR_FIG_SKIN}"/>`;
     const arm = (x, short, fill, sp, spFill) => {
-      if(short) return r(x, 22.2, 3.6, 6.4, 1.8, fill, edge) + r(x + 0.4, 27.4, 2.8, 10.2, 1.4, WEAR_FIG_SKIN);
-      const hand = `<circle cx="${x + 1.8}" cy="38.2" r="1.35" fill="${WEAR_FIG_SKIN}"/>`;
-      if(sp === 'sleeve') return r(x, 22.2, 3.6, 15.2, 1.8, spFill, edge) + hand;
+      if(short) return r(x, A, 3.6, 6.4, 1.8, fill, edge) + r(x + 0.4, A + 5.2, 2.8, 10.2, 1.4, WEAR_FIG_SKIN);
+      const hand = `<circle cx="${x + 1.8}" cy="${A + 16}" r="1.35" fill="${WEAR_FIG_SKIN}"/>`;
+      if(sp === 'sleeve') return r(x, A, 3.6, 15.2, 1.8, spFill, edge) + hand;
       // 前臂拼接：上臂畫主色（像短袖），前臂畫拼接的顏色／花式
-      if(sp === 'forearm') return r(x, 27.2, 3.6, 10.2, 1.8, spFill, edge) + r(x, 22.2, 3.6, 6.8, 1.8, fill, edge) + hand;
-      return r(x, 22.2, 3.6, 15.2, 1.8, fill, edge) + hand;
+      if(sp === 'forearm') return r(x, A + 5, 3.6, 10.2, 1.8, spFill, edge) + r(x, A, 3.6, 6.8, 1.8, fill, edge) + hand;
+      return r(x, A, 3.6, 15.2, 1.8, fill, edge) + hand;
     };
+    // 背心（無袖）的身形：肩帶窄、兩側挖袖襱
+    const vestPath = (fill, extra) => `<path d="M15.8 21.2 L24.2 21.2 Q25 25.8 27 26.6 L27 39 Q27 42.2 23.8 42.2 L16.2 42.2 Q13 42.2 13 39 L13 26.6 Q15 25.8 15.8 21.2 Z" fill="${fill}" ${extra || ''}/>`;
     if(u.length){
       const f0 = u[0].fill, sh = u[0].short;
       const sp0 = u[0].splice, spf0 = u[0].spFill;
-      s += arm(9.6, sh, f0, sp0, spf0) + arm(26.8, sh, f0, sp0, spf0);
+      // 最外層是背心：手臂畫裡面第一件有袖子的那件，都沒有就露出手臂
+      const sleeved = u[0].sleeveless ? u.find(x => !x.sleeveless) : u[0];
+      if(sleeved) s += arm(9.6, sleeved.short, sleeved.fill, sleeved.splice, sleeved.spFill) + arm(26.8, sleeved.short, sleeved.fill, sleeved.splice, sleeved.spFill);
+      else s += bareArm(9.6) + bareArm(26.8);
       // 有內搭（而且內搭不是最外層）時，下擺露出一小截內搭
       const inner = u.find((x, i) => i > 0 && x.layer === 'inner');
       if(inner) s += r(13.5, 39.6, 13, mini ? 6.2 : 4.6, 1.6, inner.fill, inner.virtual ? 'fill-opacity="0.7" stroke="rgba(15,27,45,0.6)" stroke-width="0.5" stroke-dasharray="1.2 0.8"' : edge);   // 日曆小圖露多一點，才看得出來
-      s += r(13, 21.2, 14, 21, 3.4, f0, edge);
+      if(u[0].sleeveless){
+        // 背心底下：有袖那件畫整個身體；沒有就畫肩膀皮膚；中間若還有一件背心，也畫成無袖
+        if(sleeved) s += r(13, 21.2, 14, 21, 3.4, sleeved.fill, edge);
+        else s += r(13, 21.6, 14, 8, 3.4, WEAR_FIG_SKIN);
+        u.slice(1, sleeved ? u.indexOf(sleeved) : u.length).reverse().forEach(x => { s += vestPath(x.fill, edge); });
+        s += vestPath(f0, edge);
+      }else{
+        s += r(13, 21.2, 14, 21, 3.4, f0, edge);
+      }
       if(sp0 === 'hem') s += r(13, 37.6, 14, 4.6, 2, spf0, edge);   // 下擺拼接
       let neckItem = u[0];   // 脖子露出的是哪一件（決定要不要畫高領）
       if(u[0].shirt && u[1]){
@@ -6465,7 +6512,7 @@
       if(!neckItem.high){ const h = u.find(x => x.high); if(h) neckItem = h; }
       if(neckItem.high) s += r(17.2, 19.4, 5.6, 3.8, 1.6, neckItem.fill, edge);
     }else{
-      s += r(10, 22.2, 2.8, 15, 1.4, WEAR_FIG_SKIN) + r(27.2, 22.2, 2.8, 15, 1.4, WEAR_FIG_SKIN);
+      s += r(10, WEAR_ARM_Y, 2.8, 15, 1.4, WEAR_FIG_SKIN) + r(27.2, WEAR_ARM_Y, 2.8, 15, 1.4, WEAR_FIG_SKIN);
     }
     // 包包：依類型畫成側背／手提／胸前／後背
     if(p.bag && p.bagStyle){
@@ -6473,9 +6520,9 @@
       const strap = d => `<path d="${d}" stroke="${strapC}" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round" fill="none"/>`;
       if(p.bagStyle === 'hand'){
         // 托特包：提把握在右手，包身垂在右腳旁
-        s += r(25, 40.4, 7.6, 8.6, 1.4, p.bag, edge);
-        s += strap('M26.6 40.6 Q26.8 36.6 28.6 36.6 Q30.4 36.6 30.8 40.6');
-        s += `<circle cx="28.6" cy="38.2" r="1.35" fill="${WEAR_FIG_SKIN}"/>`;   // 手蓋在提把上
+        s += r(25, 42, 7.6, 8.6, 1.4, p.bag, edge);
+        s += strap('M26.6 42.2 Q26.8 38.2 28.6 38.2 Q30.4 38.2 30.8 42.2');
+        s += `<circle cx="28.6" cy="39.8" r="1.35" fill="${WEAR_FIG_SKIN}"/>`;   // 手蓋在提把上
       }else if(p.bagStyle === 'chest'){
         // 弓箭包：背帶從左肩斜到右腰，包身斜掛在胸前
         s += strap('M14.2 22.2 L26.2 37.4');
@@ -10277,7 +10324,7 @@
   let compatStyle = null;
   const outfitSecOpen = new Set();   // 搭配設定裡展開中的區塊（重畫時保留）
   // 版本標記：確認手機上開的是不是最新版（每次改版更新）
-  const APP_VERSION = '2026-12-05 v5.11（探索式推薦：合格池、三區間抽選）';
+  const APP_VERSION = '2026-12-07 v5.12（小人圖調整）';
   const ACCENT_MODE_INFO = {
     free: { label: '自由搭配', desc: '不限制次數，配色檢查通過就可以用（預設）' },
     none: { label: '不使用亮色點綴', desc: '內搭、襪子、帽子、包包只用黑白灰或呼應這套已有的顏色' },
