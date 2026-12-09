@@ -683,10 +683,10 @@
           <button id="otWxFetch" type="button" class="btn-press px-3 mr-7 rounded-full text-xs font-semibold shrink-0" style="min-height:2.5rem; background:var(--thread); color:var(--ink);">📡 抓今日天氣</button>
         </div>
         <p id="otWxStatus" class="text-[11px] mb-3 opacity-60 leading-relaxed">按右上角自動填入今天的最低／最高溫和天氣，填完仍可手動修改</p>
-        <!-- 早晚最低溫／中午最高溫：同一套分兩個時段檢查（早晚全穿、中午脫掉最外層外套） -->
+        <!-- 外出期間最低溫／最高溫（v5.16 改名；資料仍是 temp／tempHigh）：同一套分兩個時段檢查（較冷時全穿、較熱時脫掉可脫的層） -->
         <div class="grid grid-cols-2 gap-2 mb-2">
           <div class="text-center">
-            <p class="text-[11px] opacity-60 mb-1">早晚最低 °C</p>
+            <p class="text-[11px] opacity-60 mb-1">外出期間最低溫 °C</p>
             <div class="flex items-center justify-center gap-1">
               <button id="otTempMinus" type="button" class="btn-press w-11 h-11 rounded-full text-xl" style="background:rgba(15,27,45,0.08); color:var(--ink);">−</button>
               <input id="otTemp" type="number" inputmode="decimal" step="1" min="-10" max="45" class="w-14 text-center text-2xl font-mono" style="background:transparent; border:none; color:var(--ink);">
@@ -694,7 +694,7 @@
             </div>
           </div>
           <div class="text-center">
-            <p class="text-[11px] opacity-60 mb-1">中午最高 °C</p>
+            <p class="text-[11px] opacity-60 mb-1">外出期間最高溫 °C</p>
             <div class="flex items-center justify-center gap-1">
               <button id="otTempHighMinus" type="button" class="btn-press w-11 h-11 rounded-full text-xl" style="background:rgba(15,27,45,0.08); color:var(--ink);">−</button>
               <input id="otTempHigh" type="number" inputmode="decimal" step="1" min="-10" max="45" class="w-14 text-center text-2xl font-mono" style="background:transparent; border:none; color:var(--ink);">
@@ -704,6 +704,7 @@
         </div>
         <div class="flex items-start gap-2 mb-1.5"><span class="text-[11px] opacity-50 shrink-0 pt-1.5 w-7">最低</span><div id="otTempQuick" class="flex flex-wrap gap-1.5"></div></div>
         <div class="flex items-start gap-2 mb-3"><span class="text-[11px] opacity-50 shrink-0 pt-1.5 w-7">最高</span><div id="otTempHighQuick" class="flex flex-wrap gap-1.5"></div></div>
+        <p class="text-[11px] mb-2 opacity-60 leading-relaxed">預設帶入全日預報；如果只在部分時段外出，可改成該段時間的氣溫。</p>
         <div id="otFlags" class="flex flex-wrap gap-1.5 justify-center"></div>
         <p id="otTempHint" class="text-[11px] text-center mt-3 opacity-60 leading-relaxed"></p>
       </div>
@@ -3220,7 +3221,7 @@
     c.innerHTML = `<select class="w-full px-3 py-2.5 rounded-lg text-sm" style="background:#fff;color:var(--ink);border:1px solid rgba(15,27,45,0.15);">
       <option value="">${escapeHtml((opts && opts.placeholder) || '未選')}</option>
       ${optList.map(o => `<option value="${escapeHtml(String(o.value))}">${escapeHtml(o.label)}</option>`).join('')}
-    </select>`;
+    </select>${opts && opts.hint ? `<p class="text-[11px] mt-1 opacity-60 leading-relaxed w-full">${escapeHtml(opts.hint)}</p>` : ''}`;
     const sel = c.querySelector('select');
     sel.value = selectedArr.length ? String(selectedArr[0]) : '';
     sel.addEventListener('change', ()=>{
@@ -3366,10 +3367,12 @@
 
   // ---------- 保暖度與機能（天氣搭配用）----------
   const WARMTH_OPTIONS = [
-    { value:'1', label:'1 涼爽' }, { value:'2', label:'2 輕薄' }, { value:'3', label:'3 適中' },
-    { value:'4', label:'4 保暖' }, { value:'5', label:'5 極保暖' },
+    { value:'1', label:'1 極低保暖' }, { value:'2', label:'2 低保暖' }, { value:'3', label:'3 中等保暖' },
+    { value:'4', label:'4 高保暖' }, { value:'5', label:'5 極高保暖' },
   ];
   const WARMTH_LABELS = Object.fromEntries(WARMTH_OPTIONS.map(o => [parseInt(o.value), o.label]));
+  // v5.16：標籤描述實際保暖程度（儲存值仍是數字 1–5，備份不含標籤文字）
+  const WARMTH_HINT = '依單品實際提供的保暖程度選擇，厚薄及重量僅供參考。例如重磅短袖T可能為3級。';
   // 版型／輪廓／衣長／視覺存在感／穿搭定位／搭配難度（單選）＋設計特徵（可複選、可自訂）
   const BOTTOM_TYPES = ['西裝褲','牛仔褲','Chino／卡其褲','工裝褲','機能褲','運動褲','休閒褲','其他'];   // 「未設定」＝沒有這個欄位
   const SINGLE_ATTRS = [
@@ -3986,7 +3989,7 @@
     if(want('materials')) renderChipPicker(prefix + 'MaterialPicker', () => materialOptionsFor(cats), st.materials, MATERIAL_ADD, { collapse: many('materials') });
     if(want('seasons')) renderChipPicker(prefix + 'SeasonPicker', toOptions(SEASON_OPTIONS), st.seasons);
     if(want('styles')) renderChipPicker(prefix + 'StylePicker', styleOptions, st.styles, STYLE_ADD, { ranked: true, max: 3, collapse: many('styles') });
-    if(showWx && want('warmth')) renderSelectPicker(prefix + 'WarmthPicker', WARMTH_OPTIONS, st.warmth, { placeholder: '未選' });
+    if(showWx && want('warmth')) renderSelectPicker(prefix + 'WarmthPicker', WARMTH_OPTIONS, st.warmth, { placeholder: '未選', hint: WARMTH_HINT });
     if(showWx && want('functions')) renderChipPicker(prefix + 'FunctionPicker', toOptions(FUNCTION_OPTIONS), st.functions);
     if(showWx && want('features')) renderChipPicker(prefix + 'FeaturePicker', featureOptions, st.features, FEATURE_ADD, { collapse: Object.assign({ pin: ['百搭'] }, many('features')), onChange: () => { if(st.features.includes('雙面穿') !== showRev) rerender(); } });
     if(showRev){
@@ -5706,7 +5709,8 @@
     let neck;
     if(has(/無領|collarless|no.?collar/)) neck = '無領';
     else if(type === '帽T' || feats.includes('連帽') && type !== '外套') neck = '連帽';
-    else if(feats.includes('高領') || has(/高領|mock|turtle|立領/)) neck = '高領';
+    else if(has(/立領|stand.?collar/)) neck = '立領';   // v5.16：品名寫立領／stand collar 時建議「立領」，不再誤判成高領
+    else if(feats.includes('高領') || has(/高領|mock|turtle/)) neck = '高領';
     else if(feats.includes('半拉鍊') || has(/半拉鍊|半拉鏈|half.?zip|半開襟/)) neck = '半拉鍊';
     else if(type === 'Polo') neck = 'Polo領';
     else if(type === '襯衫') neck = '襯衫領';
@@ -6757,7 +6761,7 @@
           <div id="wlSlots" class="space-y-1.5"></div>
         </div>
         <div>
-          <label class="block text-xs opacity-60 mb-1">溫度 °C（選填；只有一個溫度就填最低）</label>
+          <label class="block text-xs opacity-60 mb-1">外出期間溫度 °C（選填；只有一個溫度就填最低）</label>
           <div class="grid grid-cols-2 gap-2">
             <input id="wlTemp" type="number" inputmode="numeric" step="1" placeholder="最低" value="${existing ? (existing.temp !== null && existing.temp !== undefined ? existing.temp : '') : (prefill && prefill.temp !== null && prefill.temp !== undefined ? prefill.temp : '')}" class="w-full px-3 py-2 rounded-lg text-sm font-mono" style="${inputStyle}">
             <input id="wlTempHigh" type="number" inputmode="numeric" step="1" placeholder="最高" value="${existing ? (typeof existing.tempHigh === 'number' ? existing.tempHigh : '') : (prefill && typeof prefill.tempHigh === 'number' && prefill.tempHigh !== prefill.temp ? prefill.tempHigh : '')}" class="w-full px-3 py-2 rounded-lg text-sm font-mono" style="${inputStyle}">
@@ -7328,9 +7332,17 @@
   }
 
   // ---- 天氣：保暖目標與合適度 ----
+  // v5.16 個人保暖模型：四個旗標各自獨立，全部關閉（0／false）＝v5.15 行為；不提供使用者設定介面
+  //   hotShift：H1.5，18°C 以上目標保暖值線性增加，26°C 以上 +hotShift；18°C 及以下不變；hotTol 不變
+  //   hotLayer：L1，高溫穿著負擔。單一氣溫 ≥26°C：中層、外層各 +hotLayer；溫差日最高溫 ≥26°C：只算中午仍穿著的中層／外層。
+  //             不改可脫層資格與脫除順序；負擔值和單品保暖值分開顯示，不寫回單品
+  //   pantsHot：Pants-H，平均 ≥28°C 下身目標 1→2；「下身太厚」限制不變
+  //   baseHot：BH，單一氣溫或溫差日最高溫 ≥26°C、嚴格保暖資格（tol 1）時，主要上衣本身保暖度 ≥4 不通過；沿用既有放寬流程（使用者按「接受放寬」才看得到）
+  const WARM_CFG = { hotShift: 1.5, hotLayer: 1, pantsHot: true, baseHot: true };
+  const HOT_LOAD_T = 26;   // 高溫穿著負擔與 BH 的起算溫度（不提前到 24°C）
   const TEMP_TARGET_POINTS = [[-2, 12], [2, 10.5], [6, 8.5], [10, 6.5], [14, 5], [18, 3.5], [22, 2.5], [26, 1.5], [30, 1]];
-  // 體感溫度 → 上身各層保暖度加總的目標（Tee 1 ＋ 薄外套 2 ＝ 3，依此類推）
-  function targetWarmth(T){
+  // 體感溫度 → 上身各層保暖度加總的目標（原始曲線；v5.16 起高溫端另外加 WARM_CFG.hotShift）
+  function targetWarmthBase(T){
     const pts = TEMP_TARGET_POINTS;
     if(T <= pts[0][0]) return pts[0][1];
     if(T >= pts[pts.length - 1][0]) return pts[pts.length - 1][1];
@@ -7340,7 +7352,19 @@
     }
     return 3;
   }
-  function bottomTargetWarmth(T){ return T >= 28 ? 1 : T >= 24 ? 2 : T >= 16 ? 3 : 4; }
+  function targetWarmth(T){
+    const v = targetWarmthBase(T);
+    // v5.16 H1.5：18°C 以上線性加，26°C 以上加滿（例：20°C ＋0.375、22°C ＋0.75、26°C 以上 ＋1.5）
+    if(WARM_CFG.hotShift && T > 18) return v + WARM_CFG.hotShift * Math.min(1, (T - 18) / 8);
+    return v;
+  }
+  // v5.16 L1：單一氣溫的高溫穿著負擔（有中層、外層各算一次；溫差日改在 middayPick 依中午仍穿著的層計算）
+  function hotLayerLoad(parts, w){
+    if(!WARM_CFG.hotLayer || w.split || !(w.temp >= HOT_LOAD_T)) return 0;
+    return ((parts.mid ? 1 : 0) + (parts.outer ? 1 : 0)) * WARM_CFG.hotLayer;
+  }
+  // 下身目標（v5.16 Pants-H：平均 ≥28°C 由 1 改為 2）
+  function bottomTargetWarmth(T){ return T >= 28 ? (WARM_CFG.pantsHot ? 2 : 1) : T >= 24 ? 2 : T >= 16 ? 3 : 4; }
   function itemWarmth(it){ return it.warmth || suggestWarmth(it) || 2; }
   function hasFn(it, names){ return names.some(n => (it.functions || []).includes(n)); }
   // v5.13 A-2：鞋款明確防水＝機能勾「防水」，或材質有 GTX／Gore-Tex；「防潑水」不算完全防水
@@ -7355,13 +7379,15 @@
     // 內搭很薄，保暖度算一半
     const upper = layers.reduce((s, it) => s + itemWarmth(it), 0) + (parts.inner ? itemWarmth(parts.inner) * 0.5 : 0);
     const target = targetWarmth(w.temp);
-    const diff = upper - target;
+    const load = hotLayerLoad(parts, w);   // v5.16 L1：高溫多穿一層的負擔，和保暖值分開顯示
+    const diff = upper + load - target;
+    const upTxt = `上身保暖 ${r1(upper)}${load ? `＋高溫多層負擔 ${r1(load)}` : ''}`;
     const hotK = T => T >= 22 ? 0.22 : 0.12;
     if(!w.split){
       // 溫差不大：和以前一樣只看一個溫度
-      if(diff < -1){ penalty += Math.min(0.6, 0.1 + (-diff - 1) * 0.15); note(warn, `上身保暖 ${r1(upper)}，${w.temp}°C 約需要 ${r1(target)}，可能偏冷`); }
-      else if(diff > 1){ penalty += Math.min(0.6, 0.1 + (diff - 1) * hotK(w.temp)); note(warn, `上身保暖 ${r1(upper)}，${w.temp}°C 約需要 ${r1(target)}，可能偏熱`); }
-      else note(good, `上身保暖 ${r1(upper)}，剛好符合 ${w.temp}°C（約 ${r1(target)}）`);
+      if(diff < -1){ penalty += Math.min(0.6, 0.1 + (-diff - 1) * 0.15); note(warn, `${upTxt}，${w.temp}°C 約需要 ${r1(target)}，可能偏冷`); }
+      else if(diff > 1){ penalty += Math.min(0.6, 0.1 + (diff - 1) * hotK(w.temp)); note(warn, `${upTxt}，${w.temp}°C 約需要 ${r1(target)}，可能偏熱`); }
+      else note(good, `${upTxt}，剛好符合 ${w.temp}°C（約 ${r1(target)}）`);
     }else{
       // 早晚：整套全穿，看最低溫（全穿偏暖沒關係，可以拉開拉鍊；明顯太熱才扣）
       if(diff < -1){ penalty += Math.min(0.6, 0.1 + (-diff - 1) * 0.15); note(warn, `早晚 ${w.low}°C：上身保暖 ${r1(upper)}，約需要 ${r1(target)}，可能偏冷`); }
@@ -7369,12 +7395,13 @@
       else note(good, `早晚 ${w.low}°C：上身保暖 ${r1(upper)}，剛好（約 ${r1(target)}）`);
       // 中午：脫掉最外層外套，看最高溫
       const mp = middayPick(parts, w);
-      const day = mp.warmth;
-      const dt = targetWarmth(w.high), dd = day - dt;
+      const day = mp.warmth, dLoad = mp.load || 0;   // v5.16 L1：中午仍穿著的中層／外層負擔
+      const dt = targetWarmth(w.high), dd = day + dLoad - dt;
       const off = mp.removed.length ? `脫掉${mp.removed.map(itemDesc).join('、')}後` : '不用脫，';
-      if(dd > 1){ penalty += Math.min(0.6, 0.1 + (dd - 1) * hotK(w.high)); note(warn, `中午 ${w.high}°C：${off}保暖 ${r1(day)}，約需要 ${r1(dt)}，可能偏熱`); }
-      else if(dd < -1.5){ penalty += Math.min(0.3, 0.1 + (-dd - 1.5) * 0.1); note(warn, `中午 ${w.high}°C：${off}保暖 ${r1(day)}，約需要 ${r1(dt)}，可能偏冷`); }
-      else note(good, `中午 ${w.high}°C：${off}保暖 ${r1(day)}，剛好（約 ${r1(dt)}）`);
+      const dayTxt = `保暖 ${r1(day)}${dLoad ? `＋高溫多層負擔 ${r1(dLoad)}` : ''}`;
+      if(dd > 1){ penalty += Math.min(0.6, 0.1 + (dd - 1) * hotK(w.high)); note(warn, `中午 ${w.high}°C：${off}${dayTxt}，約需要 ${r1(dt)}，可能偏熱`); }
+      else if(dd < -1.5){ penalty += Math.min(0.3, 0.1 + (-dd - 1.5) * 0.1); note(warn, `中午 ${w.high}°C：${off}${dayTxt}，約需要 ${r1(dt)}，可能偏冷`); }
+      else note(good, `中午 ${w.high}°C：${off}${dayTxt}，剛好（約 ${r1(dt)}）`);
     }
 
     // 褲子、鞋子整天脫不掉：看平均溫度；短褲另外看最低溫
@@ -7471,11 +7498,15 @@
   function middayPick(parts, w){
     const innerW = parts.inner ? itemWarmth(parts.inner) * 0.5 : 0;
     const dt = targetWarmth(w.high);
-    const all = middayStates(parts).map(st => { const wm = st.layers.reduce((a, it) => a + itemWarmth(it), 0) + innerW; return { ...st, warmth: wm, dd: wm - dt }; });
+    // v5.16 L1：溫差日最高溫 ≥26°C，中午仍穿著的中層／外層各加負擔（已脫掉的不算；可脫資格與脫除順序不變）
+    const hl = WARM_CFG.hotLayer && w.split && w.high >= HOT_LOAD_T ? WARM_CFG.hotLayer : 0;
+    const loadOf = layers => hl ? layers.filter(it => it !== parts.base).length * hl : 0;
+    const all = middayStates(parts).map(st => { const wm = st.layers.reduce((a, it) => a + itemWarmth(it), 0) + innerW; const ld = loadOf(st.layers); return { ...st, warmth: wm, load: ld, dd: wm + ld - dt }; });
     if(!all.length){
       const layers = [parts.base, parts.mid, parts.outer].filter(Boolean);
       const wm = layers.reduce((a, it) => a + itemWarmth(it), 0) + innerW;
-      return { removed: [], layers, warmth: wm, dd: wm - dt, none: true, all: [] };
+      const ld = loadOf(layers);
+      return { removed: [], layers, warmth: wm, load: ld, dd: wm + ld - dt, none: true, all: [] };
     }
     const best = all.slice().sort((a, b) => Math.abs(a.dd) - Math.abs(b.dd) || a.removed.length - b.removed.length)[0];
     return { ...best, all };
@@ -7863,7 +7894,7 @@
       const ww = silType === 'loose' || (!shorts && uv >= 2 && lv >= 2);
       const closeBy = [], structBy = [];
       let c = 0, st = 0;
-      // 支點（anchors）：兩件都寬鬆時撐住輪廓的特徵；同一批每用過一次之後的候選少 1.5 分（pickRoleBatches），避免同幾件被反覆推
+      // 支點（anchors）：兩件都寬鬆時撐住輪廓的特徵；同一批每用過一次之後的候選少 1.5 分（由 v5.07 起的統一挑選 pickBatches 計算；舊的 pickRoleBatches 已移除），避免同幾件被反覆推
       if(T < 0){ c += -T; closeBy.push(`褲子${parts.bottom.outline}收口`); if(ww && T <= -0.8) anchors.push('收口褲'); }
       if(waist){ c += 0.5; closeBy.push(`${upHem}收住腰線`); if(ww) anchors.push('收束下擺'); }
       if(boxy){ st += 0.15; structBy.push('Boxy 上身方正'); if(ww) anchors.push('Boxy'); }
@@ -8607,6 +8638,8 @@
       if(w.rain && (parts.shoes.materials || []).includes('麂皮/絨面') && !isWaterproofShoe(parts.shoes) && tol < 1.5) return '麂皮怕水';   // v5.13 A-2：明確防水的麂皮鞋不擋
     }
     if(parts.bottom && tol === 1 && w.avg >= 26 && itemWarmth(parts.bottom) - bottomTargetWarmth(w.avg) >= 2) return '下身太厚';
+    // v5.16 BH：高溫時主要上衣本身太厚（和「下身太厚」同型；只擋嚴格資格，放寬流程不變，鎖定單品也不自動繞過）
+    if(WARM_CFG.baseHot && parts.base && tol === 1 && (w.split ? w.high : w.temp) >= HOT_LOAD_T && itemWarmth(parts.base) >= 4) return '上衣太厚';
     const layers = [parts.base, parts.mid, parts.outer].filter(Boolean);
     // 白天 26°C 以上：同時穿兩件以上長袖（例如高領長袖內搭＋長袖T）不合理
     if(parts.base && tol <= 1.6 && (w.split ? w.high : w.temp) >= 26 && daytimeLayers(parts, w).filter(isLongSleeve).length >= 2)
@@ -8615,7 +8648,7 @@
     if(layers.length && parts.base){
       const upper = layers.reduce((s, it) => s + itemWarmth(it), 0) + innerW;
       const target = targetWarmth(w.temp);
-      const diff = upper - target;
+      const diff = upper + hotLayerLoad(parts, w) - target;   // v5.16 L1：單一氣溫 ≥26°C 的高溫多層負擔
       if(diff < -2.5 * tol) return '太冷';
       if(!w.split){
         if(diff > hotTol(w.temp) * tol) return '太熱';
@@ -8636,7 +8669,7 @@
     return null;
   }
 
-  // ---- 一套的完整評分：風格 30／版型比例 25／顏色 20／材質與季節 15／喜愛度 10（可在設定調整）----
+  // ---- 一套的完整評分：風格 20／版型比例 35／顏色 20／材質與季節 15／喜愛度 10（v5.08 起的預設值，可在設定調整）----
   // ---- 你的穿衣習慣：從穿搭紀錄（優先用 4 星以上的）算出色盤、常一起穿的組合、風格、層次、配件 ----
   // 不新增資料欄位；紀錄少於 3 筆時不啟用（分數給中間值）
   function logToParts(e){
@@ -9896,8 +9929,8 @@
     const w = makeWeather(outfitState);
     const tl = targetWarmth(w.low), th = targetWarmth(w.high);
     document.getElementById('otTempHint').textContent = w.split
-      ? `溫差 ${w.range}°C：早晚整套保暖度約 ${r1(tl)}，中午脫掉外套後約 ${r1(th)}；褲子、鞋子看平均 ${r1(w.avg)}°C${w.wide ? '，少推厚重外套' : ''}（Tee 1、薄外套 2、刷毛 4、羽絨 5）`
-      : `${w.low === w.high ? w.low : `${w.low}–${w.high}`}°C：上身各層保暖度加起來約 ${r1(tl)} 最舒服（Tee 1、薄外套 2、刷毛 4、羽絨 5）${w.range ? '；溫差 6°C 以上會分早晚／中午兩段判斷' : ''}`;
+      ? `溫差 ${w.range}°C：較冷時整套保暖度約 ${r1(tl)}，較熱時脫掉可脫的層後約 ${r1(th)}；褲子、鞋子看平均 ${r1(w.avg)}°C${w.wide ? '，少推厚重外套' : ''}（保暖度依單品實際保暖程度，例如輕薄 T 1、重磅 T 3、刷毛 4、羽絨 5）`
+      : `${w.low === w.high ? w.low : `${w.low}–${w.high}`}°C：上身各層保暖度加起來約 ${r1(tl)} 最舒服（保暖度依單品實際保暖程度，例如輕薄 T 1、重磅 T 3、刷毛 4、羽絨 5）${w.range ? '；溫差 6°C 以上會分早晚／中午兩段判斷' : ''}`;
     const paintQuick = (sel, val) => document.querySelectorAll(sel + ' button').forEach(b => {
       const on = parseInt(b.dataset.t) === val;
       b.style.background = on ? 'var(--thread)' : 'rgba(15,27,45,0.06)';
@@ -10543,7 +10576,7 @@
   let compatStyle = null;
   const outfitSecOpen = new Set();   // 搭配設定裡展開中的區塊（重畫時保留）
   // 版本標記：確認手機上開的是不是最新版（每次改版更新）
-  const APP_VERSION = '2026-12-08 v5.15（候選生成與品質門檻）';
+  const APP_VERSION = '2026-12-09 v5.16（個人保暖模型）';
   const ACCENT_MODE_INFO = {
     free: { label: '自由搭配', desc: '不限制次數，配色檢查通過就可以用（預設）' },
     none: { label: '不使用亮色點綴', desc: '內搭、襪子、帽子、包包只用黑白灰或呼應這套已有的顏色' },
