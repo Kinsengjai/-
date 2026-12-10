@@ -764,7 +764,7 @@
       <button id="otReroll" type="button" class="hidden btn-press w-full mt-2 py-3 rounded-lg text-sm font-display tracking-wide" style="min-height:48px; background:rgba(201,162,39,0.18); color:var(--thread-soft); border:1px solid rgba(201,162,39,0.45);"></button>
 
       <details class="mt-5 rounded-lg" style="background:rgba(244,239,227,0.04);">
-        <summary class="px-4 py-3 text-xs font-display tracking-widest cursor-pointer" style="color:rgba(244,239,227,0.6);">搭配設定（冷卻、亮色點綴、權重、風格相容表、評分）</summary>
+        <summary class="px-4 py-3 text-xs font-display tracking-widest cursor-pointer" style="color:rgba(244,239,227,0.6);">搭配設定（冷卻、亮色點綴、權重、風格相容表、評分、推薦回饋）</summary>
         <div id="outfitSettingsPanel" class="px-4 pb-4"></div>
       </details>
 
@@ -2024,7 +2024,7 @@
   }
 
   function openBackupPanel(){
-    const exportData = JSON.stringify({ records, wishlist, wardrobe, wearLog, scoreSettings, outfitSettings, outfitFeedback, inspirations, inspAffinity, customOptions, savedOutfits, exportedAt: new Date().toISOString() });
+    const exportData = JSON.stringify({ records, wishlist, wardrobe, wearLog, scoreSettings, outfitSettings, outfitFeedback, inspirations, inspAffinity, customOptions, savedOutfits, recFeedback, exportedAt: new Date().toISOString() });
 
     detailModalContent.innerHTML = `
       <div class="tag-hole"></div>
@@ -2134,6 +2134,13 @@
         savedOutfits = [...byId.values()];
         saveSavedOutfits();
         updateSavedBtn();
+      }
+      // v5.17 推薦回饋：舊版備份沒有這個欄位時保留現有回饋；有的話依 id 合併（同 id 以最後修改時間較新的為準，不同 id 同一識別鍵也只留較新的），不刪除現有回饋。
+      // 注意：沒有刪除紀錄（墓碑），撤銷過的回饋如果還在舊備份裡，再匯入那份備份會恢復。
+      if(Array.isArray(parsed.recFeedback)){
+        const prevRf = recFeedback;
+        recFeedback = mergeRecFeedback(recFeedback, parsed.recFeedback);
+        if(!saveRecFeedback()){ recFeedback = prevRf; showToast('⚠ 推薦回饋存檔失敗（儲存空間不足？），回饋沒有匯入'); }
       }
       // 靈感相關度：舊版備份沒有時保留目前的
       if(parsed.inspAffinity && typeof parsed.inspAffinity === 'object'){ inspAffinity = normalizeInspAffinity(parsed.inspAffinity); saveInspAffinity(); }
@@ -7060,8 +7067,8 @@
   // ---------- 搭配評分（outfitFeedback）：替自動搭配的結果打 1–5 星 ----------
   // 每筆：{ id, date, core:[主要單品 id，排序過], ids:[這套所有衣櫃單品 id], rating:1–5, badIds?:[最不搭的單品，可複選], temp }
   // 舊資料是單一 badId → 讀取時轉成 badIds 陣列
-  // 1–2 星：同一套（外套／中層／上身／下身／鞋都一樣）之後不再出現；這套裡兩兩組合扣分，最不搭的那件和其他單品扣更重
-  // 4–5 星：組合小幅加分。效果是永久的（不會隨時間淡掉）。舊資料沒有這份 → 空陣列
+  // 1–2 星：同一套（外套／中層／上身／下身／鞋都一樣）之後不再出現，效果是永久的（不會隨時間淡掉）
+  // 3–5 星與「最不搭」(badIds)：v5.08 起只記錄，不影響推薦（不再有組合加減分）。舊資料沒有這份 → 空陣列
   const OUTFIT_FEEDBACK_KEY = 'wardrobeLedgerOutfitFeedback';
   function normalizeOutfitFeedback(arr){
     return (Array.isArray(arr) ? arr : []).filter(f => f && Array.isArray(f.core) && f.core.length && f.rating >= 1 && f.rating <= 5)
@@ -7078,7 +7085,11 @@
     catch(e){ return []; }
   }
   let outfitFeedback = loadOutfitFeedback();
-  function saveOutfitFeedback(){ dataVersion++; localStorage.setItem(OUTFIT_FEEDBACK_KEY, JSON.stringify(outfitFeedback)); }
+  // v5.17 D6：只有「1–2 星排除集合」真的改變時（沒評分→低星、取消低星、跨過 2 星界線）才讓 dataVersion 加 1、探索池重建；
+  // 1 星改 2 星、3–5 星之間、最不搭的勾選都不改變排除集合，不重建。排除範圍本身不變（仍是 rating ≤ 2 的同一組 outfitCoreKey）。
+  const fbBannedSigOf = () => [...new Set(outfitFeedback.filter(f => f.rating <= 2).map(f => f.core.join('|')))].sort().join('\n');
+  let fbBannedSig = fbBannedSigOf();
+  function saveOutfitFeedback(){ const sig = fbBannedSigOf(); if(sig !== fbBannedSig){ dataVersion++; fbBannedSig = sig; } localStorage.setItem(OUTFIT_FEEDBACK_KEY, JSON.stringify(outfitFeedback)); }
   // ---- v5.05 穿搭收藏：獨立儲存，不影響穿搭紀錄、評分、冷卻、喜愛度與推薦分數 ----
   // 每筆：{ id, key, core, parts{角色:單品id}, layerMap, forms, sides, virt{內搭/襪子名稱}, names{id:名稱快取}, savedAt, score, sub{子分}, algo, weather, name, rescore? }
   // score／sub／algo 是收藏當時的原始值，不會被覆寫；重新評分的結果另存在 rescore
@@ -7210,6 +7221,319 @@
     if(!cur) outfitFeedback.push(entry);
     saveOutfitFeedback();
     return entry;
+  }
+  // ---------- v5.17 推薦回饋（recFeedback）：只累積資料，不影響推薦 ----------
+  // 和卡片上的「評這套」1–5 星（outfitFeedback）完全獨立：1–2 星仍負責永久排除同一組核心搭配；
+  // 這裡的回饋不進評分、資格、排序、探索抽選，也不轉換成星等；存檔不改 dataVersion（探索池不會因此重建）。
+  // 沒有回饋、沒有收藏、沒有按「就穿這套」、按「再搭一次」都不會留下任何紀錄（不推論為負面）。
+  // 每筆：{ id, v:1, at, upd?, day, rk, look, core, skey, parts{角色:id}, layerMap, forms?, sides?, fronts?, virt?{角色:名稱}, virtC?{角色:顏色},
+  //        names{id:名稱}, items{id:屬性摘要}, snap{推薦當下的分數與造型特徵}, ctx{推薦條件}, fb{ a, novel?, unfit?, ra?, rd?, note? } }
+  // rk（回饋識別鍵）＝推薦日期＋完整造型（每個角色的單品與收束／雙面／前襟、真實或虛擬內搭、襪帽包）＋推薦條件（氣溫、天氣、風格、鎖定、篩選）
+  // 同一 rk 再回饋＝修改原紀錄；任何一項不同＝另一筆。core（outfitCoreKey）與 skey（savedKeyOf）只當對照，不改收藏鍵、星等排除鍵與探索去重。
+  // 快照（items、snap）在第一次送出時建立，之後修改回饋或修改衣櫃都不會重算、覆寫。
+  const REC_FEEDBACK_KEY = 'wardrobeLedgerRecFeedback';
+  const REC_FB_HINT_KEY = 'wardrobeLedgerRecFbHinted';   // 第一次送出回饋時的提示只出現一次（只是介面旗標，不放進備份）
+  const REC_A = { love: '😍 很喜歡', meh: '🙂 普通', dislike: '🙅 不喜歡' };
+  const REC_A_ICON = { love: '😍', meh: '🙂', dislike: '🙅' };
+  const REC_RA = [['sil', '版型與輪廓'], ['color', '配色'], ['style', '風格'], ['layer', '層次'], ['shoes', '鞋款'], ['plain', '整體搭配太普通'], ['other', '其他']];
+  const REC_RD = [['hot', '太熱'], ['cold', '太冷'], ['occasion', '場合不適合'], ['nolayer', '今天不想疊穿'], ['move', '活動不方便'], ['other', '其他']];
+  const REC_RA_SET = new Set(REC_RA.map(x => x[0])), REC_RD_SET = new Set(REC_RD.map(x => x[0]));
+  const REC_ROLES = ['outer', 'mid', 'base', 'inner', 'bottom', 'shoes', 'socks', 'hat', 'bag'];
+  const REC_NOTE_MAX = 100;
+  const recTime = e => (e && (e.upd || e.at)) || '';
+  const recHash = str => { let h = 2166136261; for(let i = 0; i < str.length; i++){ h ^= str.charCodeAt(i); h = Math.imul(h, 16777619) >>> 0; } return h.toString(16).padStart(8, '0'); };
+  // 回饋內容整理：只留認得的值；正面（很喜歡）不顯示也不保存「整體搭配太普通」
+  function normalizeRecFb(f){
+    const o = {};
+    if(f && REC_A[f.a]) o.a = f.a; else o.a = null;
+    if(f && f.novel) o.novel = 1;
+    if(f && f.unfit) o.unfit = 1;
+    const ra = [...new Set((f && Array.isArray(f.ra) ? f.ra : []).filter(x => REC_RA_SET.has(x)))].filter(x => o.a && !(o.a === 'love' && x === 'plain'));
+    if(ra.length) o.ra = ra;
+    const rd = [...new Set((f && Array.isArray(f.rd) ? f.rd : []).filter(x => REC_RD_SET.has(x)))].filter(() => o.unfit);
+    if(rd.length) o.rd = rd;
+    const note = f && typeof f.note === 'string' ? f.note.trim().slice(0, REC_NOTE_MAX) : '';
+    if(note) o.note = note;
+    return o;
+  }
+  const recFbEmpty = fb => !fb || (!fb.a && !fb.novel && !fb.unfit && !(fb.ra || []).length && !(fb.rd || []).length && !fb.note);
+  // 讀取／匯入共用：格式不對的丟掉；同 id 留最後修改時間較新的；不同 id 但同一個回饋識別鍵（rk）也只留較新的那筆。時間相同時保留先出現的（目前裝置上的）。
+  function normalizeRecFeedback(arr){
+    const valid = (Array.isArray(arr) ? arr : []).filter(x => x && typeof x.id === 'string' && typeof x.rk === 'string' && x.parts && typeof x.parts === 'object' && x.fb && typeof x.fb === 'object')
+      .map(x => ({ ...x, fb: normalizeRecFb(x.fb), names: x.names && typeof x.names === 'object' ? x.names : {} }))
+      .filter(x => !recFbEmpty(x.fb));
+    const pick = (list, keyOf) => {
+      const m = new Map(), order = [];
+      list.forEach(x => { const k = keyOf(x); const cur = m.get(k); if(!cur){ m.set(k, x); order.push(k); } else if(recTime(x) > recTime(cur)) m.set(k, x); });
+      return order.map(k => m.get(k));
+    };
+    return pick(pick(valid, x => 'id:' + x.id), x => 'rk:' + x.rk);
+  }
+  const mergeRecFeedback = (cur, inc) => normalizeRecFeedback([...(cur || []), ...(inc || [])]);
+  let recFeedback = (() => { try{ return normalizeRecFeedback(JSON.parse(localStorage.getItem(REC_FEEDBACK_KEY))); }catch(e){ return []; } })();
+  // 存檔：成功回傳 true；失敗（例如儲存空間不足）回傳 false，呼叫端要還原並提示，不可顯示已保存
+  function saveRecFeedback(){
+    try{ localStorage.setItem(REC_FEEDBACK_KEY, JSON.stringify(recFeedback)); return true; }catch(e){ return false; }
+  }
+  // 推薦條件：只記和預設不同的進階篩選
+  function recCtxOf(state){
+    const st = state || outfitState, d = defaultOutfitState();
+    const c = { temp: st.temp };
+    if(typeof st.tempHigh === 'number' && st.tempHigh > st.temp) c.tempHigh = st.tempHigh;
+    c.flags = [...(st.flags || [])].sort();
+    c.styles = [...(st.styles || [])];
+    if((st.locked || []).length) c.locked = [...st.locked].sort();
+    const filt = {};
+    ['colorTop', 'colorBottom', 'colorOuter', 'colorShoes', 'topTypes', 'bottomLen', 'bottomTypes'].forEach(k => { if((st[k] || []).length) filt[k] = [...st[k]].sort(); });
+    ['suit', 'inner', 'layerInner', 'layerMid', 'layerOuter'].forEach(k => { if(st[k] !== undefined && st[k] !== d[k]) filt[k] = st[k]; });
+    if(Object.keys(filt).length) c.filt = filt;
+    return c;
+  }
+  // 完整造型鍵：每個角色（層次）＋單品＋收束(C)／雙面(B)／前襟(F)；衣櫃外建議的內搭、襪子記成 v:顏色
+  function recLookOf(o){
+    const fe = outfitFigureEntry(o);
+    return REC_ROLES.filter(r => o.parts[r]).map(r => {
+      const it = o.parts[r];
+      if(it.virtual) return `${r}:v:${(it.colors || [])[0] || it.name || ''}`;
+      return `${r}:${it.id}${fe.forms && fe.forms[it.id] === 'C' ? '~C' : ''}${fe.sides && fe.sides[it.id] === 'B' ? '~B' : ''}${fe.fronts && fe.fronts[it.id] ? '~F' + fe.fronts[it.id] : ''}`;
+    }).join('|');
+  }
+  const recCtxSig = c => JSON.stringify([c.temp, c.tempHigh || null, c.flags, c.styles, c.locked || [], c.filt || {}]);
+  function recKeyOf(o, day, ctx){ return day + '#' + recHash(recLookOf(o)) + '#' + recHash(recCtxSig(ctx)); }
+  // 這張卡片的推薦情境：日期與條件在第一次顯示這批結果時固定（之後改了溫度也不會把舊卡片算成新情境）
+  function recSceneOf(){
+    const r = outfitResult || {};
+    return { day: r._recDay || todayStr(), state: r._recState || outfitState };
+  }
+  function recFbOf(o){
+    const sc = recSceneOf();
+    const rk = recKeyOf(o, sc.day, recCtxOf(sc.state));
+    return recFeedback.find(x => x.rk === rk) || null;
+  }
+  // 單品屬性摘要：實際採用的形態（雙面那面的顏色／花式／材質、收起來的輪廓或下擺、前襟），不是衣櫃預設值；不複製完整單品物件
+  function recItemDigest(it, front){
+    const d = {};
+    const put = (k, v) => { if(v === undefined || v === null || v === '' || (Array.isArray(v) && !v.length)) return; d[k] = Array.isArray(v) ? [...v] : (v && typeof v === 'object' ? JSON.parse(JSON.stringify(v)) : v); };
+    put('slot', it.slot); put('cat', (it.categories || [])[0]); put('types', it.types);
+    try{ put('gt', garmentTypesOf(it)); put('nk', necklinesOf(it)); }catch(e){ /* 自動判斷失敗時略過 */ }
+    put('bt', it.bottomType);
+    put('c', it.colors); put('p', it.patterns); put('m', it.materials); put('fin', it.finish);
+    put('fit', it.fit); put('ol', it.outline); put('pr', it.proportion); put('len', it.garmentLen); put('sh', it.shoulderType); put('hem', it.hemShape);
+    put('sv', it.shoeVolume); put('pre', it.presence); put('sz', it.size);
+    put('st', it.styles); put('w', it.warmth); put('lay', it.layers); put('fn', it.functions); put('ft', it.features);
+    put('like', it.rating);
+    if(it._side === 'B') d.side = 'B';
+    if(it._cinch) d.form = 'C';
+    if(front) d.front = front;
+    return d;
+  }
+  const recR3 = v => Math.round(v * 1000) / 1000, recR1 = v => Math.round(v * 10) / 10;
+  // 建立一筆新的回饋（含快照）；fb 先留空，由呼叫端填入
+  function makeRecEntry(o){
+    const sc = recSceneOf();
+    const ctx = recCtxOf(sc.state);
+    const fe = outfitFigureEntry(o);
+    const parts = {}, names = {}, virt = {}, virtC = {}, items = {};
+    o.list.forEach(x => {
+      if(x.it.virtual){ virt[x.role] = x.it.name; virtC[x.role] = (x.it.colors || [])[0] || ''; return; }
+      parts[x.role] = x.it.id;
+      names[x.it.id] = (x.it._orig || x.it._open || x.it).name || '';
+      items[x.it.id] = recItemDigest(x.it, fe.fronts && fe.fronts[x.it.id]);
+    });
+    const s = o.s || {};
+    const sub = {}; Object.entries(o.comp || {}).forEach(([k, v]) => { if(typeof v === 'number') sub[k] = recR3(v); });
+    const wg = { ...outfitSettings.weights };
+    const sw = (wg.style + wg.fit + wg.color + wg.material + wg.like) || 1;
+    const base = o.comp ? (wg.style * o.comp.style + wg.fit * o.comp.fit + wg.color * o.comp.color + wg.material * o.comp.material + wg.like * o.comp.like) / sw * 100 : null;
+    const snap = { score: recR1(o.total), sub, w: wg };
+    if(typeof base === 'number' && isFinite(base)){ snap.base = recR1(base); snap.adj = recR1(o.total - base); }   // 子分加權（base）＋加減分（adj）＝總分
+    if(o.pen) snap.pen = recR1(o.pen);
+    if(s.rv && typeof s.rv.pts === 'number' && s.rv.pts) snap.rev = recR3(s.rv.pts);
+    if(s.pr){ snap.sil = silKeyOf(s.pr); snap.silName = silLabelOf(s.pr); const hero = (s.pr.lead || s.pr.heroes || []).map(it => it.id); if(hero.length) snap.hero = hero; }
+    if(s.st && s.st.axis){ snap.axis = [s.st.axis.main || null, s.st.axis.second || null]; snap.style = recR3(s.st.score); }
+    if(o.colorCheck){ snap.cc = o.colorCheck.status; const iss = (o.colorCheck.issues || []).map(x => x.text).filter(Boolean); if(iss.length) snap.ccIssues = iss.slice(0, 4); }
+    if(o.wearLogic){ snap.wl = o.wearLogic.status; if((o.wearLogic.cautions || []).length) snap.wlCautions = o.wearLogic.cautions.slice(0, 4); }
+    if(o.type) snap.type = o.type;
+    if(o.report && o.report.name) snap.name = o.report.name;
+    if((o.accentRoles || []).length) snap.accent = [...o.accentRoles];
+    snap.warn = (o.warn || []).length;
+    if(typeof o._zone === 'number') snap.zone = o._zone;
+    if(typeof o._drawZone === 'number') snap.drawZone = o._drawZone;
+    if(o.styleTier) snap.tier = o.styleTier;
+    if(o._ex) snap.ex = { wx: o._ex.wx, style: o._ex.style };
+    if(outfitResult && outfitResult.explore) snap.mode = outfitResult.explore.mode;
+    const e = {
+      id: 'rf_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
+      v: 1, at: new Date().toISOString(), day: sc.day,
+      rk: recKeyOf(o, sc.day, ctx), look: recLookOf(o),
+      core: outfitCoreKey(o.parts).split('|').filter(Boolean),
+      skey: savedKeyOf(o.parts, fe.forms, fe.sides),
+      parts, layerMap: fe.layerMap, names, items, snap,
+      ctx: { ...ctx, algo: APP_VERSION },
+      fb: { a: null },
+    };
+    if(fe.forms) e.forms = fe.forms;
+    if(fe.sides) e.sides = fe.sides;
+    if(fe.fronts) e.fronts = fe.fronts;
+    if(Object.keys(virt).length){ e.virt = virt; e.virtC = virtC; }
+    return e;
+  }
+  // 套用一次修改：getE 找現有紀錄，makeE 在沒有紀錄時建立（歷史清單裡為 null＝不能新建）。
+  // 回饋變成空的＝撤銷（刪除這筆）。存檔失敗時整個還原並提示，回傳 ok:false。
+  function recApply(getE, makeE, mut){
+    const cur = getE();
+    const work = cur ? JSON.parse(JSON.stringify(cur)) : (makeE ? makeE() : null);
+    if(!work) return { ok: false };
+    const prevA = work.fb.a;
+    mut(work.fb);
+    const pol = a => a === 'love' ? 1 : a ? -1 : 0;
+    const cleared = !!(prevA && pol(prevA) !== pol(work.fb.a) && (work.fb.ra || []).length);
+    if(pol(prevA) !== pol(work.fb.a)) delete work.fb.ra;   // 正面↔負面（或取消審美）時清空審美原因；當日適用性不受影響
+    if(!work.fb.unfit) delete work.fb.rd;
+    work.fb = normalizeRecFb(work.fb);
+    const empty = recFbEmpty(work.fb);
+    if(!cur && empty) return { ok: true, entry: null };
+    const old = recFeedback;
+    if(empty) recFeedback = recFeedback.filter(x => x.id !== work.id);
+    else if(cur){ work.upd = new Date().toISOString(); recFeedback = recFeedback.map(x => x.id === work.id ? work : x); }
+    else recFeedback = [work, ...recFeedback];
+    if(!saveRecFeedback()){ recFeedback = old; showToast('⚠ 回饋存檔失敗（可能是儲存空間不足），這次的變更沒有保存'); return { ok: false }; }
+    return { ok: true, entry: empty ? null : work, created: !cur, removed: !!cur && empty, cleared };
+  }
+  function recBtnLabel(e){
+    if(!e) return '💬 回饋';
+    return '💬 ' + [e.fb.a ? REC_A_ICON[e.fb.a] : '', e.fb.novel ? '✨' : '', e.fb.unfit ? '📅' : '', !e.fb.a && !e.fb.novel && !e.fb.unfit ? '✓' : ''].filter(Boolean).join('');
+  }
+  function paintRecBtn(b, e){
+    b.textContent = recBtnLabel(e);
+    b.setAttribute('aria-label', e ? '已回饋，點開修改' : '回饋這套');
+    b.style.background = e ? 'rgba(122,143,106,0.28)' : 'rgba(15,27,45,0.08)';
+  }
+  const recChip = (cls, v, label, on) => `<button type="button" class="${cls} btn-press px-2.5 py-1.5 rounded-full text-xs" data-v="${v}" aria-pressed="${on}" style="min-height:36px; background:${on ? 'var(--ink)' : 'rgba(15,27,45,0.06)'}; color:${on ? 'var(--paper)' : 'rgba(15,27,45,0.75)'};">${on ? '✓ ' : ''}${escapeHtml(label)}</button>`;
+  // 回饋面板（卡片內展開、歷史清單內修改共用）。每點一下就存。
+  function mountRecPanel(box, getE, makeE, onChange){
+    const paint = () => {
+      const e = getE();
+      const fb = e ? e.fb : { a: null };
+      const raOpts = REC_RA.filter(([k]) => !(fb.a === 'love' && k === 'plain'));
+      box.innerHTML = `
+        <div class="rfPanel mt-2 pt-2 space-y-2" style="border-top:1px dashed rgba(15,27,45,0.15);">
+          <div><p class="text-[11px] opacity-60 mb-1">整體感覺（選一個，可不選）</p>
+            <div class="flex flex-wrap gap-1.5">${Object.entries(REC_A).map(([k, l]) => recChip('rfA', k, l, fb.a === k)).join('')}</div></div>
+          <div><p class="text-[11px] opacity-60 mb-1">另外標記（可同時）</p>
+            <div class="flex flex-wrap gap-1.5">${recChip('rfNovel', '1', '✨ 有新鮮感', !!fb.novel)}${recChip('rfUnfit', '1', '📅 今天不適合', !!fb.unfit)}</div></div>
+          ${fb.a ? `<div><p class="text-[11px] opacity-60 mb-1">${fb.a === 'love' ? '喜歡哪裡？' : '哪裡不滿意？'}（選填・可複選）</p>
+            <div class="flex flex-wrap gap-1.5">${raOpts.map(([k, l]) => recChip('rfRa', k, l, (fb.ra || []).includes(k))).join('')}</div></div>` : ''}
+          ${fb.unfit ? `<div><p class="text-[11px] opacity-60 mb-1">今天哪裡不適合？（選填・可複選）</p>
+            <div class="flex flex-wrap gap-1.5">${REC_RD.map(([k, l]) => recChip('rfRd', k, l, (fb.rd || []).includes(k))).join('')}</div></div>` : ''}
+          <div>${fb.note || box._noteOpen ? `<input type="text" class="rfNote w-full px-3 py-2 rounded-lg text-xs" maxlength="${REC_NOTE_MAX}" placeholder="備註（選填，最多 ${REC_NOTE_MAX} 字）" value="${escapeHtml(fb.note || '')}" style="background:#fff;color:var(--ink);border:1px solid rgba(15,27,45,0.15); min-height:40px;">` : `<button type="button" class="rfNoteOpen btn-press text-[11px] underline" style="min-height:32px; color:var(--rust);">＋備註</button>`}</div>
+          <p class="text-[10px] leading-relaxed opacity-60">回饋目前只用來累積你的審美資料，不會改變推薦；要永久排除這套（外層、中層、上衣、下身、鞋都相同），請用上面的 1–2 星。</p>
+          <div class="flex justify-between items-center gap-2">
+            <button type="button" class="rfUndo btn-press px-3 rounded-lg text-xs" style="min-height:40px; background:rgba(15,27,45,0.06); color:${e ? 'var(--rust)' : 'rgba(15,27,45,0.35)'};" ${e ? '' : 'disabled'}>撤銷這次回饋</button>
+            <button type="button" class="rfDone btn-press px-4 rounded-lg text-xs font-display" style="min-height:40px; background:var(--ink); color:var(--paper);">完成 ▲</button>
+          </div>
+        </div>`;
+      const act = (mut, after) => {
+        const r = recApply(getE, makeE, mut);
+        if(!r.ok) { paint(); return; }
+        if(r.created && !localStorage.getItem(REC_FB_HINT_KEY)){
+          try{ localStorage.setItem(REC_FB_HINT_KEY, '1'); }catch(err){ /* 旗標存不進去只會再提示一次 */ }
+          showToast('已記下回饋：只用來累積你的審美資料，不影響推薦。要永久排除這套請給 1–2 星');
+        }else if(r.cleared) showToast('已清除原本的審美原因（喜歡與不滿意的原因不混用）');
+        else if(after) after(r);
+        paint();
+        if(onChange) onChange(r);
+      };
+      box.querySelectorAll('.rfA').forEach(b => b.addEventListener('click', () => act(fb2 => { fb2.a = fb2.a === b.dataset.v ? null : b.dataset.v; })));
+      const nv = box.querySelector('.rfNovel'); if(nv) nv.addEventListener('click', () => act(fb2 => { if(fb2.novel) delete fb2.novel; else fb2.novel = 1; }));
+      const uf = box.querySelector('.rfUnfit'); if(uf) uf.addEventListener('click', () => act(fb2 => { if(fb2.unfit) delete fb2.unfit; else fb2.unfit = 1; }));
+      box.querySelectorAll('.rfRa').forEach(b => b.addEventListener('click', () => act(fb2 => { const s = new Set(fb2.ra || []); s.has(b.dataset.v) ? s.delete(b.dataset.v) : s.add(b.dataset.v); fb2.ra = [...s]; })));
+      box.querySelectorAll('.rfRd').forEach(b => b.addEventListener('click', () => act(fb2 => { const s = new Set(fb2.rd || []); s.has(b.dataset.v) ? s.delete(b.dataset.v) : s.add(b.dataset.v); fb2.rd = [...s]; })));
+      const no = box.querySelector('.rfNoteOpen'); if(no) no.addEventListener('click', () => { box._noteOpen = true; paint(); const i = box.querySelector('.rfNote'); if(i) i.focus(); });
+      const ni = box.querySelector('.rfNote'); if(ni) ni.addEventListener('change', () => act(fb2 => { fb2.note = ni.value; }, () => showToast('已儲存備註')));
+      box.querySelector('.rfUndo').addEventListener('click', () => {
+        if(!getE()) return;
+        act(fb2 => { Object.keys(fb2).forEach(k => delete fb2[k]); fb2.a = null; }, () => showToast('已撤銷這次回饋'));
+      });
+      box.querySelector('.rfDone').addEventListener('click', () => { box._noteOpen = false; box.classList.add('hidden'); if(onChange) onChange({ ok: true, closed: true }); });
+    };
+    paint();
+  }
+  // 歷史清單裡的單品列：名稱用快取（刪除後仍看得到），色點用當時的快照顏色
+  function recRowsHtml(e){
+    const label = r => r === 'base' ? '上衣' : (OUTFIT_ROLE_LABELS[r] || r);
+    return REC_ROLES.filter(r => e.parts[r] || (e.virt && e.virt[r])).map(r => {
+      const id = e.parts[r];
+      if(!id) return `<div class="flex items-center gap-2 py-0.5"><span class="text-[11px] font-mono shrink-0 opacity-50" style="width:2.6rem;">${label(r)}</span><span class="text-xs min-w-0 flex-1 opacity-70">${escapeHtml(e.virt[r])}（衣櫃外建議）</span></div>`;
+      const it = wardrobe.find(w => w.id === id);
+      const tag = !it ? '（已刪除）' : itemStatus(it) === 'retired' ? '（已出清）' : '';
+      const sn = (e.items && e.items[id]) || {};
+      const st = [sn.form === 'C' ? '收起來穿' : '', sn.side === 'B' ? 'B 面' : '', sn.front && FRONT_LABEL[sn.front] ? '前襟' + FRONT_LABEL[sn.front] : ''].filter(Boolean).join('・');
+      const dot = (sn.c || [])[0] ? colorDotHtml(sn.c[0], 11) : '<span style="display:inline-block;width:11px;flex-shrink:0;"></span>';
+      return `<div class="flex items-center gap-2 py-0.5"><span class="text-[11px] font-mono shrink-0 opacity-50" style="width:2.6rem;">${label(r)}</span>${dot}<span class="text-xs min-w-0 flex-1" style="word-break:break-all;">${escapeHtml(e.names[id] || (it && it.name) || '（無名稱）')}${tag}${st ? `<span class="opacity-50">・${escapeHtml(st)}</span>` : ''}</span></div>`;
+    }).join('');
+  }
+  function recFbText(fb){
+    const bits = [fb.a ? REC_A[fb.a] : '', fb.novel ? '✨ 有新鮮感' : '', fb.unfit ? '📅 今天不適合' : ''].filter(Boolean);
+    const lab = (list, keys) => (keys || []).map(k => (list.find(x => x[0] === k) || [k, k])[1]);
+    const ra = lab(REC_RA, fb.ra), rd = lab(REC_RD, fb.rd);
+    return `<p class="text-xs mt-1">${escapeHtml(bits.join('・') || '（只有原因或備註）')}</p>`
+      + (ra.length ? `<p class="text-[11px] opacity-70">${fb.a === 'love' ? '喜歡' : '不滿意'}：${escapeHtml(ra.join('、'))}</p>` : '')
+      + (rd.length ? `<p class="text-[11px] opacity-70">今天不適合：${escapeHtml(rd.join('、'))}</p>` : '')
+      + (fb.note ? `<p class="text-[11px] opacity-70">備註：${escapeHtml(fb.note)}</p>` : '');
+  }
+  // 搭配設定 →「推薦回饋」→ 查看回饋紀錄：依時間列出，可修改或撤銷（本版不做統計）
+  function openRecFeedbackList(openId){
+    const list = [...recFeedback].sort((a, b) => (b.at || '').localeCompare(a.at || ''));
+    detailModalContent.innerHTML = `
+      <div class="tag-hole"></div>
+      <p class="font-display text-xs tracking-widest mb-1" style="color:var(--rust);">推薦回饋紀錄（${list.length}）</p>
+      <p class="text-[11px] opacity-60 mb-3 leading-relaxed">回饋只用來累積你的審美資料，不影響推薦。分數與單品屬性是回饋當時的快照，之後修改衣櫃或評分規則都不會改動。</p>
+      <div id="rfList" style="max-height:65vh; overflow-y:auto;">${list.length ? list.map(e => {
+        const c = e.ctx || {};
+        const wtxt = typeof c.temp === 'number' ? `${c.temp}${typeof c.tempHigh === 'number' ? '～' + c.tempHigh : ''}°C` : '';
+        const cond = [...(c.flags || []), ...(c.styles || []).map(s => '指定' + s), (c.locked || []).length ? `鎖定 ${c.locked.length} 件` : '', c.filt ? '有進階篩選' : ''].filter(Boolean).join('・');
+        return `<div class="rfCard rounded-lg p-3 mb-3" data-id="${escapeHtml(e.id)}" style="background:#fff; border:1px solid rgba(15,27,45,0.12);">
+          <div class="flex items-baseline justify-between gap-2">
+            <p class="text-sm font-semibold leading-snug min-w-0" style="word-break:break-all;">${escapeHtml((e.snap && e.snap.name) || '推薦的搭配')}</p>
+            ${e.snap && typeof e.snap.score === 'number' ? `<span class="text-xs opacity-70 shrink-0">當時 <b class="font-mono">${Math.round(e.snap.score)}</b> 分</span>` : ''}
+          </div>
+          <p class="text-[10px] opacity-50 mt-0.5">${escapeHtml(e.day || '')}${wtxt ? '・' + wtxt : ''}${cond ? '・' + escapeHtml(cond) : ''}${e.snap && e.snap.silName ? '・' + escapeHtml(e.snap.silName) : ''}${e.upd ? '・已修改' : ''}</p>
+          <div class="mt-1.5">${recRowsHtml(e)}</div>
+          <div class="rfSum">${recFbText(e.fb)}</div>
+          <div class="flex flex-wrap gap-2 mt-2">
+            <button type="button" class="rfEdit btn-press px-3 rounded-lg text-xs font-display" style="min-height:44px; background:rgba(15,27,45,0.08); color:var(--ink);">修改</button>
+            <button type="button" class="rfDel btn-press px-3 rounded-lg text-xs font-display" style="min-height:44px; background:rgba(15,27,45,0.08); color:var(--rust);">撤銷</button>
+          </div>
+          <div class="rfEditBox hidden"></div>
+        </div>`;
+      }).join('') : '<p class="text-sm opacity-60 py-6 text-center">還沒有推薦回饋。在搭配卡片按「💬 回饋」就會記在這裡。</p>'}</div>
+      <button id="rfListClose" class="btn-press w-full mt-2 py-3 rounded-lg font-display tracking-wide text-sm" style="background:var(--ink); color:var(--paper);">關閉</button>`;
+    detailModal.classList.remove('hidden');
+    document.getElementById('rfListClose').addEventListener('click', closeDetail);
+    detailModalContent.querySelectorAll('.rfCard').forEach(card => {
+      const id = card.dataset.id;
+      const getE = () => recFeedback.find(x => x.id === id) || null;
+      const box = card.querySelector('.rfEditBox');
+      const refresh = r => {
+        const e = getE();
+        if(!e){ renderOutfitSettings(); openRecFeedbackList(); if(outfitResult) renderOutfitResults(); return; }
+        card.querySelector('.rfSum').innerHTML = recFbText(e.fb);
+        if(r && !r.closed){ renderOutfitSettings(); if(outfitResult) renderOutfitResults(); }
+      };
+      card.querySelector('.rfEdit').addEventListener('click', () => { box.classList.toggle('hidden'); if(!box.classList.contains('hidden')) mountRecPanel(box, getE, null, refresh); });
+      card.querySelector('.rfDel').addEventListener('click', () => {
+        if(!confirm('確定要撤銷這筆回饋嗎？（只刪除回饋，不影響星等、收藏與穿搭紀錄）')) return;
+        const old = recFeedback;
+        recFeedback = recFeedback.filter(x => x.id !== id);
+        if(!saveRecFeedback()){ recFeedback = old; showToast('⚠ 回饋存檔失敗，沒有撤銷'); return; }
+        showToast('已撤銷這筆回饋');
+        renderOutfitSettings();
+        if(outfitResult) renderOutfitResults();
+        openRecFeedbackList();
+      });
+      if(openId === id){ box.classList.remove('hidden'); mountRecPanel(box, getE, null, refresh); }
+    });
   }
 
   function defaultOutfitState(){
@@ -10175,6 +10499,8 @@
     reroll.classList.add('hidden');
     const r = outfitResult;
     if(!r) return;
+    // v5.17：推薦情境（日期＋條件）在這批結果第一次顯示時固定，給推薦回饋識別用
+    if(!r._recState){ r._recState = JSON.parse(JSON.stringify(outfitState)); r._recDay = todayStr(); }
     const showMsg = (html) => { msg.innerHTML = html; msg.classList.remove('hidden'); };
     if(r.missing && r.missing.length){
       showMsg(`還不能搭配：衣櫃裡的單品缺少 <b>${r.missing.join('、')}</b>。<br><span class="opacity-70">先到「衣櫃」補上；下面的資料準備度可以看還缺什麼。</span>`);
@@ -10275,10 +10601,12 @@
           </div>
         </details>
         <div class="otRate mt-3 pt-2" data-i="${i}" style="border-top:1px dashed rgba(15,27,45,0.15);"></div>
-        <div class="flex justify-between items-center mt-2 gap-2">
-          <button type="button" class="otFavBtn btn-press px-4 py-2 rounded-lg text-xs font-display tracking-wide" data-i="${i}" aria-pressed="false" style="min-height:44px; background:rgba(15,27,45,0.08); color:var(--ink);">♡ 收藏</button>
-          <button type="button" class="otWearBtn btn-press px-4 py-2 rounded-lg text-xs font-display tracking-wide" data-i="${i}" style="min-height:44px; background:var(--sage); color:var(--ink);">👕 就穿這套</button>
-        </div>`;
+        <div class="grid grid-cols-3 items-center mt-2 gap-2">
+          <button type="button" class="otFavBtn btn-press w-full px-1 py-2 rounded-lg text-xs font-display whitespace-nowrap" data-i="${i}" aria-pressed="false" style="min-height:44px; background:rgba(15,27,45,0.08); color:var(--ink);">♡ 收藏</button>
+          <button type="button" class="otRecBtn btn-press w-full px-1 py-2 rounded-lg text-xs font-display whitespace-nowrap" data-i="${i}" style="min-height:44px; background:rgba(15,27,45,0.08); color:var(--ink);">💬 回饋</button>
+          <button type="button" class="otWearBtn btn-press w-full px-1 py-2 rounded-lg text-xs font-display whitespace-nowrap" data-i="${i}" style="min-height:44px; background:var(--sage); color:var(--ink);">👕 就穿這套</button>
+        </div>
+        <div class="otRecFb hidden" data-i="${i}"></div>`;
       wrap.appendChild(card);
     });
     wrap.querySelectorAll('.otRate').forEach(box => paintOutfitRate(box));
@@ -10290,6 +10618,18 @@
         if(ex){ savedOutfits = savedOutfits.filter(x => x.id !== ex.id); saveSavedOutfits(); paintFavBtn(b, false); showToast('已取消收藏（收藏清單不影響穿搭紀錄）'); }
         else{ savedOutfits.unshift(makeSavedFromOutfit(o)); saveSavedOutfits(); paintFavBtn(b, true); showToast('已收藏，可在「我的收藏」查看（收藏不算穿過）'); }
         updateSavedBtn();
+      });
+    });
+    // v5.17 推薦回饋：點「💬 回饋」在卡片內展開面板（只累積資料，不影響推薦）
+    wrap.querySelectorAll('.otRecBtn').forEach(b => {
+      const i = parseInt(b.dataset.i);
+      const o = outfitResult.outfits[i];
+      const box = wrap.querySelector(`.otRecFb[data-i="${i}"]`);
+      paintRecBtn(b, recFbOf(o));
+      b.addEventListener('click', ()=>{
+        if(!box.classList.contains('hidden')){ box.classList.add('hidden'); return; }
+        box.classList.remove('hidden');
+        mountRecPanel(box, () => recFbOf(o), () => makeRecEntry(o), r => { paintRecBtn(b, recFbOf(o)); if(r && !r.closed) renderOutfitSettings(); });
       });
     });
     wrap.querySelectorAll('.otLockBtn').forEach(b => b.addEventListener('click', ()=> toggleOutfitLock(b.dataset.id)));
@@ -10334,14 +10674,14 @@
       </div>
       ${cur && cur <= 2 ? `
       <div class="mt-1.5">
-        <p class="text-[11px] opacity-60 mb-1.5">哪幾件最不搭？（可複選、選填，之後會少讓它們和這套的其他單品一起出現）</p>
+        <p class="text-[11px] opacity-60 mb-1.5">哪幾件最不搭？（可複選、選填；目前只記錄，不影響推薦）</p>
         <div class="flex flex-wrap gap-1.5">${realItems.map(x => { const on = (fb.badIds || []).includes(x.it.id); return `<button type="button" class="otBad btn-press px-2.5 py-1.5 rounded-full text-xs" data-id="${x.it.id}" aria-pressed="${on}" style="min-height:36px; background:${on ? 'var(--rust)' : 'rgba(15,27,45,0.06)'}; color:${on ? '#fff' : 'rgba(15,27,45,0.7)'};">${on ? '✓ ' : ''}${escapeHtml(OUTFIT_ROLE_LABELS[x.role] || '')}・${escapeHtml(itemDesc(x.it))}</button>`; }).join('')}</div>
       </div>` : ''}`;
     box.querySelectorAll('.otStar').forEach(b => b.addEventListener('click', ()=>{
       const v = parseInt(b.dataset.v);
       const e = rateOutfit(o, v);
       paintOutfitRate(box);
-      showToast(!e ? '已取消這套的評分' : v <= 2 ? `已記下 ${v} 星：這套之後不會再出現` : v >= 4 ? `已記下 ${v} 星：之後會多搭這幾件` : '已記下 3 星');
+      showToast(!e ? '已取消這套的評分' : v <= 2 ? `已記下 ${v} 星：這套之後不會再出現` : `已記下 ${v} 星`);
     }));
     box.querySelectorAll('.otBad').forEach(b => b.addEventListener('click', ()=>{
       const f = feedbackOf(o);
@@ -10354,7 +10694,7 @@
       delete f.badId;
       saveOutfitFeedback();
       paintOutfitRate(box);
-      showToast(adding ? `已記下：${wearItemName(id)} 和這套的其他單品之後少一起出現` : `已取消：${wearItemName(id)}`);
+      showToast(adding ? `已記下最不搭：${wearItemName(id)}（只記錄，不影響推薦）` : `已取消：${wearItemName(id)}`);
     }));
   }
   // 「重搭」記錄（只存在這次瀏覽，不存檔）：按一般的「幫我搭」或改條件時清空
@@ -10576,7 +10916,7 @@
   let compatStyle = null;
   const outfitSecOpen = new Set();   // 搭配設定裡展開中的區塊（重畫時保留）
   // 版本標記：確認手機上開的是不是最新版（每次改版更新）
-  const APP_VERSION = '2026-12-09 v5.16（個人保暖模型）';
+  const APP_VERSION = '2026-12-09 v5.17-beta（推薦回饋）';
   const ACCENT_MODE_INFO = {
     free: { label: '自由搭配', desc: '不限制次數，配色檢查通過就可以用（預設）' },
     none: { label: '不使用亮色點綴', desc: '內搭、襪子、帽子、包包只用黑白灰或呼應這套已有的顏色' },
@@ -10636,8 +10976,13 @@
       </div>
       <div style="border-top:1px solid rgba(244,239,227,0.1);">
       ${oSec('feedback', '搭配評分', outfitFeedback.length ? `已評 ${outfitFeedback.length} 套・低分 ${outfitFeedback.filter(f => f.rating <= 2).length}` : '還沒有評分')}
-        <p class="text-[11px] mb-2 leading-relaxed" style="color:rgba(244,239,227,0.5);">在搭配卡片下方「評這套」打星：1–2 星的同一套不會再出現，組合會扣分（點了最不搭的那件扣更重）；4–5 星的組合會加分。評分會一起放進備份。</p>
+        <p class="text-[11px] mb-2 leading-relaxed" style="color:rgba(244,239,227,0.5);">在搭配卡片下方「評這套」打星：1–2 星的同一套（外層、中層、上衣、下身、鞋都相同）之後不再出現；3–5 星與「最不搭」目前只記錄，不影響推薦。評分會一起放進備份。</p>
         <button id="fbClear" type="button" class="btn-press text-[11px] underline" style="color:var(--thread-soft);">清除全部評分</button>
+      </div></details>
+      ${oSec('recfb', '推薦回饋', recFeedback.length ? `已回饋 ${recFeedback.length} 套・很喜歡 ${recFeedback.filter(e => e.fb.a === 'love').length}・新鮮 ${recFeedback.filter(e => e.fb.novel).length}` : '還沒有回饋')}
+        <p class="text-[11px] mb-2 leading-relaxed" style="color:rgba(244,239,227,0.5);">在搭配卡片按「💬 回饋」記下很喜歡／普通／不喜歡、有新鮮感、今天不適合與原因。回饋只用來累積你的審美資料，不影響推薦分數、資格與抽選，也不會變成星等；要永久排除一套請用上面的 1–2 星。回饋會一起放進備份。</p>
+        <button id="rfOpen" type="button" class="btn-press w-full py-2.5 rounded-lg text-xs font-display mb-2" style="min-height:44px; background:rgba(244,239,227,0.08); color:var(--paper); border:1px solid rgba(244,239,227,0.18);">查看回饋紀錄（${recFeedback.length}）</button>
+        <button id="rfClear" type="button" class="btn-press text-[11px] underline" style="color:var(--thread-soft);">清除全部推薦回饋</button>
       </div></details>
       </div>
       <p class="text-[10px] mt-3 text-right" style="color:rgba(244,239,227,0.35);">版本 ${APP_VERSION}</p>`;
@@ -10685,6 +11030,16 @@
       }));
     };
     paintCompat();
+    document.getElementById('rfOpen').addEventListener('click', ()=> openRecFeedbackList());
+    document.getElementById('rfClear').addEventListener('click', ()=>{
+      if(!recFeedback.length){ showToast('還沒有推薦回饋'); return; }
+      if(!confirm(`確定要清除全部 ${recFeedback.length} 筆推薦回饋嗎？（不影響星等評分、收藏與穿搭紀錄）`)) return;
+      const old = recFeedback; recFeedback = [];
+      if(!saveRecFeedback()){ recFeedback = old; showToast('⚠ 回饋存檔失敗，沒有清除'); return; }
+      renderOutfitSettings();
+      if(outfitResult) renderOutfitResults();
+      showToast('已清除全部推薦回饋');
+    });
     document.getElementById('fbClear').addEventListener('click', ()=>{
       if(!outfitFeedback.length){ showToast('還沒有評分'); return; }
       if(!confirm(`確定要清除全部 ${outfitFeedback.length} 筆搭配評分嗎？`)) return;
