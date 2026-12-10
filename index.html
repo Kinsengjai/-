@@ -7222,6 +7222,90 @@
     saveOutfitFeedback();
     return entry;
   }
+  // ---------- v5.17-beta 補充：搭配評分紀錄（直接讀寫既有 outfitFeedback，不新增儲存結構、不改識別鍵） ----------
+  // 修改星等／取消評分沿用 rateOutfit 的規則：改星等更新評分日期；3 星以上刪除最不搭；存檔走 saveOutfitFeedback（只有排除集合改變才重建探索池）
+  // 舊紀錄沒有單品名稱快取與穿著狀態：只顯示目前衣櫃查得到的資料，已刪除的單品標示，不推測歷史造型
+  let fbListFilter = 'all';
+  function setFbRating(id, rating){
+    const f = outfitFeedback.find(x => x.id === id);
+    if(!f) return null;
+    if(rating === null || f.rating === rating){
+      outfitFeedback = outfitFeedback.filter(x => x !== f);
+      saveOutfitFeedback();
+      return { removed: true };
+    }
+    f.rating = rating; f.date = todayStr();
+    if(rating > 2) delete f.badIds;
+    delete f.badId;
+    saveOutfitFeedback();
+    return { entry: f };
+  }
+  function fbItemRowHtml(id, isCore, bad){
+    const it = wardrobe.find(w => w.id === id);
+    const tag = !it ? '' : itemStatus(it) === 'retired' ? '（已出清）' : '';
+    const cat = it ? ((it.categories || [])[0] || '') : '';
+    const dot = it && it.colors && it.colors.length ? colorDotHtml(it.colors[0], 11) : '<span style="display:inline-block;width:11px;flex-shrink:0;"></span>';
+    const nm = it ? escapeHtml(it.name) + tag : '<span class="opacity-60">已刪除的單品（舊紀錄沒有保存名稱）</span>';
+    return `<div class="flex items-center gap-2 py-0.5${isCore ? '' : ' opacity-60'}"><span class="text-[11px] font-mono shrink-0 opacity-50" style="width:3rem;">${escapeHtml(isCore ? (cat || '主要') : '其他')}</span>${dot}<span class="text-xs min-w-0 flex-1" style="word-break:break-all;">${nm}${bad ? ' <span class="text-[10px] px-1.5 py-0.5 rounded-full whitespace-nowrap" style="background:rgba(184,92,56,0.14); color:var(--rust);">最不搭</span>' : ''}</span></div>`;
+  }
+  function openFbRatingList(){
+    const banned = buildFeedbackIndex().banned;
+    const isBan = f => banned.has(f.core.join('|'));
+    const all = [...outfitFeedback].sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+    const list = all.filter(f => fbListFilter === 'all' || (fbListFilter === 'banned' ? isBan(f) : !isBan(f)));
+    const nBan = all.filter(isBan).length;
+    const tab = (k, label) => `<button type="button" class="fbTab btn-press px-3 rounded-full text-xs" data-k="${k}" aria-pressed="${fbListFilter === k}" style="min-height:36px; background:${fbListFilter === k ? 'var(--ink)' : 'rgba(15,27,45,0.06)'}; color:${fbListFilter === k ? 'var(--paper)' : 'rgba(15,27,45,0.75)'};">${label}</button>`;
+    detailModalContent.innerHTML = `
+      <div class="tag-hole"></div>
+      <p class="font-display text-xs tracking-widest mb-1" style="color:var(--rust);">搭配評分紀錄（${all.length}）</p>
+      <p class="text-[11px] opacity-60 mb-2 leading-relaxed">1–2 星＝這組主要單品（外層、中層、上衣、下身、鞋）之後不再推薦；3–5 星只記錄。改成 3 星以上或取消評分，就會解除排除。舊紀錄只保存單品，沒有保存當時的穿法與名稱。</p>
+      <div class="flex flex-wrap gap-1.5 mb-3">${tab('all', `全部 ${all.length}`)}${tab('banned', `已排除 ${nBan}`)}${tab('normal', `一般評分 ${all.length - nBan}`)}</div>
+      <div id="fbList" style="max-height:60vh; overflow-y:auto;">${list.length ? list.map(f => {
+        const ban = isBan(f);
+        const core = new Set(f.core), bad = new Set(f.badIds || []);
+        const ids = [...new Set([...(f.ids || []), ...f.core])];
+        const wtxt = typeof f.temp === 'number' ? `${f.temp}${typeof f.tempHigh === 'number' ? '～' + f.tempHigh : ''}°C` : '';
+        return `<div class="fbCard rounded-lg p-3 mb-3" data-id="${escapeHtml(f.id)}" style="background:#fff; border:1px solid ${ban ? 'rgba(184,92,56,0.45)' : 'rgba(15,27,45,0.12)'};">
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-sm" style="color:#b8901f; letter-spacing:.06em;">${'★'.repeat(f.rating)}${'☆'.repeat(5 - f.rating)}</span>
+            ${ban ? '<span class="fbBan text-[11px] px-2 py-0.5 rounded-full" style="background:rgba(184,92,56,0.14); color:var(--rust);">⛔ 已排除</span>' : '<span class="text-[11px] opacity-50">只記錄</span>'}
+          </div>
+          <p class="text-[10px] opacity-50 mt-0.5">評分日期 ${escapeHtml(f.date || '—')}${wtxt ? '・當時 ' + wtxt : ''}</p>
+          <div class="mt-1.5">${ids.map(id => fbItemRowHtml(id, core.has(id), bad.has(id))).join('')}</div>
+          <div class="flex items-center justify-between gap-1 mt-2">
+            <div class="flex">${[1, 2, 3, 4, 5].map(v => `<button type="button" class="fbStar btn-press text-xl leading-none" data-v="${v}" style="width:2.4rem; height:2.4rem; color:${v <= f.rating ? '#b8901f' : 'rgba(15,27,45,0.25)'};" aria-label="改成 ${v} 星">${v <= f.rating ? '★' : '☆'}</button>`).join('')}</div>
+            <button type="button" class="fbCancel btn-press px-3 rounded-lg text-xs" style="min-height:40px; background:rgba(15,27,45,0.06); color:var(--rust);">取消評分</button>
+          </div>
+        </div>`;
+      }).join('') : `<p class="text-sm opacity-60 py-6 text-center">${all.length ? '這個分類沒有紀錄' : '還沒有評分。在搭配卡片下方「評這套」打星就會記在這裡。'}</p>`}</div>
+      <button id="fbListClose" class="btn-press w-full mt-2 py-3 rounded-lg font-display tracking-wide text-sm" style="background:var(--ink); color:var(--paper);">關閉</button>`;
+    detailModal.classList.remove('hidden');
+    document.getElementById('fbListClose').addEventListener('click', closeDetail);
+    detailModalContent.querySelectorAll('.fbTab').forEach(b => b.addEventListener('click', () => { fbListFilter = b.dataset.k; openFbRatingList(); }));
+    const after = (wasBan, r) => {
+      const nowBan = r.entry ? r.entry.rating <= 2 : false;
+      showToast(r.removed ? (wasBan ? '已取消評分：這套解除排除' : '已取消評分') : wasBan && !nowBan ? `已改成 ${r.entry.rating} 星：這套解除排除` : !wasBan && nowBan ? `已改成 ${r.entry.rating} 星：這套之後不會再出現` : `已改成 ${r.entry.rating} 星`);
+      renderOutfitSettings();
+      if(outfitResult) renderOutfitResults();
+      const y = document.getElementById('fbList') ? document.getElementById('fbList').scrollTop : 0;
+      openFbRatingList();
+      const l = document.getElementById('fbList'); if(l) l.scrollTop = y;
+    };
+    detailModalContent.querySelectorAll('.fbCard').forEach(card => {
+      const id = card.dataset.id;
+      const f0 = outfitFeedback.find(x => x.id === id);
+      const wasBan = !!f0 && isBan(f0);
+      card.querySelectorAll('.fbStar').forEach(b => b.addEventListener('click', () => {
+        const v = parseInt(b.dataset.v);
+        if(f0 && f0.rating === v) return;   // 清單裡點同一顆星不取消（取消請按「取消評分」），避免誤觸
+        const r = setFbRating(id, v); if(r) after(wasBan, r);
+      }));
+      card.querySelector('.fbCancel').addEventListener('click', () => {
+        if(!confirm(wasBan ? '取消這筆評分後，這套會解除排除、之後可能再被推薦。確定嗎？' : '確定要取消這筆評分嗎？')) return;
+        const r = setFbRating(id, null); if(r) after(wasBan, r);
+      });
+    });
+  }
   // ---------- v5.17 推薦回饋（recFeedback）：只累積資料，不影響推薦 ----------
   // 和卡片上的「評這套」1–5 星（outfitFeedback）完全獨立：1–2 星仍負責永久排除同一組核心搭配；
   // 這裡的回饋不進評分、資格、排序、探索抽選，也不轉換成星等；存檔不改 dataVersion（探索池不會因此重建）。
@@ -10975,8 +11059,9 @@
       </div></details>
       </div>
       <div style="border-top:1px solid rgba(244,239,227,0.1);">
-      ${oSec('feedback', '搭配評分', outfitFeedback.length ? `已評 ${outfitFeedback.length} 套・低分 ${outfitFeedback.filter(f => f.rating <= 2).length}` : '還沒有評分')}
+      ${oSec('feedback', '搭配評分', outfitFeedback.length ? `已評 ${outfitFeedback.length} 套・已排除 ${buildFeedbackIndex().banned.size}` : '還沒有評分')}
         <p class="text-[11px] mb-2 leading-relaxed" style="color:rgba(244,239,227,0.5);">在搭配卡片下方「評這套」打星：1–2 星的同一套（外層、中層、上衣、下身、鞋都相同）之後不再出現；3–5 星與「最不搭」目前只記錄，不影響推薦。評分會一起放進備份。</p>
+        <button id="fbOpen" type="button" class="btn-press w-full py-2.5 rounded-lg text-xs font-display mb-2" style="min-height:44px; background:rgba(244,239,227,0.08); color:var(--paper); border:1px solid rgba(244,239,227,0.18);">查看搭配評分紀錄（${outfitFeedback.length}）</button>
         <button id="fbClear" type="button" class="btn-press text-[11px] underline" style="color:var(--thread-soft);">清除全部評分</button>
       </div></details>
       ${oSec('recfb', '推薦回饋', recFeedback.length ? `已回饋 ${recFeedback.length} 套・很喜歡 ${recFeedback.filter(e => e.fb.a === 'love').length}・新鮮 ${recFeedback.filter(e => e.fb.novel).length}` : '還沒有回饋')}
@@ -11031,6 +11116,7 @@
     };
     paintCompat();
     document.getElementById('rfOpen').addEventListener('click', ()=> openRecFeedbackList());
+    document.getElementById('fbOpen').addEventListener('click', ()=> openFbRatingList());
     document.getElementById('rfClear').addEventListener('click', ()=>{
       if(!recFeedback.length){ showToast('還沒有推薦回饋'); return; }
       if(!confirm(`確定要清除全部 ${recFeedback.length} 筆推薦回饋嗎？（不影響星等評分、收藏與穿搭紀錄）`)) return;
