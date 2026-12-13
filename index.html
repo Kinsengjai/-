@@ -657,10 +657,11 @@
     <section id="panelOutfit" class="hidden">
       <div class="poemCaption"><span class="poemLine">更上一層樓</span><span class="poemSub">天冷了，就再加一層</span></div>
 
-      <!-- 自動搭配／靈感 分頁切換（靈感穿搭和一般自動搭配完全分開） -->
-      <div role="tablist" class="grid grid-cols-2 gap-1 p-1 mb-3 rounded-full" style="background:rgba(244,239,227,0.08);">
+      <!-- 自動搭配／靈感／配色 分頁切換（三者完全分開；配色研究為唯讀工具） -->
+      <div role="tablist" class="grid grid-cols-3 gap-1 p-1 mb-3 rounded-full" style="background:rgba(244,239,227,0.08);">
         <button type="button" role="tab" class="otModeBtn btn-press rounded-full text-sm font-display tracking-wide" data-mode="auto" style="min-height:2.75rem;">✨ 自動搭配</button>
         <button type="button" role="tab" class="otModeBtn btn-press rounded-full text-sm font-display tracking-wide" data-mode="insp" style="min-height:2.75rem;">💡 靈感</button>
+        <button type="button" role="tab" class="otModeBtn btn-press rounded-full text-sm font-display tracking-wide" data-mode="color" style="min-height:2.75rem;">🎨 配色</button>
       </div>
 
       <!-- 靈感分頁 -->
@@ -671,6 +672,9 @@
         <div id="inspList" class="space-y-3"></div>
         <p class="text-[11px] mt-4 leading-relaxed text-center" style="color:rgba(244,239,227,0.45);">靈感只存拆解後的資料，不存照片。點開一筆靈感，按「用衣櫃還原」就會從衣櫃找最接近的組合</p>
       </div>
+
+      <!-- 配色研究分頁（v5.19：OKLCH 色輪＋衣櫃反查，唯讀，不影響自動搭配） -->
+      <div id="otColorPane" class="hidden"><div id="cwBody"></div></div>
 
       <div id="otAutoPane">
       <!-- 今天的天氣 -->
@@ -6041,6 +6045,436 @@
     rowsHtml.push(`<p class="text-[10px] opacity-50">相似度只描述和現有單品的關係，不是購買建議。</p>`);
     html += `<details class="mt-1"><summary class="text-[11px] opacity-60 cursor-pointer">相似度明細</summary><div class="mt-1 space-y-1">${rowsHtml.join('')}</div></details>`;
     return html + '</div>';
+  }
+
+  // ---------- v5.19-beta：配色研究（色輪與衣櫃配色反查）----------
+  // 獨立模組（cw*）：只讀衣櫃與現有色表（colorFamilies），不寫任何資料、不動 dataVersion／探索進度。
+  // 色輪模型＝OKLCH（感知均勻的明度 L、彩度 C、色相 H）；和自動穿搭內搭提議用的 HSL 色輪是不同模型（使用者 C7：暫不統一）。
+  // 顏色名稱只有「代表色」HEX，反查結果是代表色的關係，不是實物的精確顏色。
+  const CW_CFG = {
+    achroC: 0.02,       // C < 0.02＝無彩色（沒有色相）
+    lowC: 0.06,         // 0.02 ≤ C < 0.06＝低彩度（色相僅供參考）
+    tol: 20,            // 色相反查容差（度）
+    tolLow: 25,         // 低彩度顏色的色相容差
+    monoTol: 15,        // 同色系：和基準色相差 ≤ 15°
+    nearDE: 0.06,       // 接近色：OKLab 色差 ≤ 0.06
+    likeDE: 0.10,       // 相近色：≤ 0.10
+    wheelCMax: 0.25,    // 色輪半徑 1 對應的彩度
+  };
+  const CW_MODES = [
+    { key: 'mono', label: '同色系', offs: [0], why: '同一個色相，只改變明度和彩度。', wear: '一身同色、深淺疊穿，最穩定，也最好表現材質差異。' },
+    { key: 'analog', label: '相近色', offs: [-30, 30], why: '色輪上左右相鄰約 30° 的顏色。', wear: '自然的漸層感，很適合大地色、軍工裝的組合。' },
+    { key: 'comp', label: '互補色', offs: [180], why: '色輪正對面（180°）的顏色，也就是相對色。', wear: '對比最強；建議一大一小，或把其中一色降低彩度。' },
+    { key: 'split', label: '分裂互補', offs: [150, 210], why: '互補色兩側各 30° 的兩個顏色。', wear: '保留對比但比互補柔和，適合想有重點又不想太跳。' },
+    { key: 'triad', label: '三角色', offs: [120, 240], why: '色輪上等分成三等份（相隔 120°）。', wear: '活潑；建議一色為主，另外兩色做小面積點綴。' },
+    { key: 'tetra', label: '四角色', offs: [90, 180, 270], why: '色輪上的正方形，四個顏色各相隔 90°。', wear: '色彩最多；適合用低彩度版本，或只放在配件上。' },
+    { key: 'neutral', label: '中性色', offs: [], why: '不看色相：無彩色、低彩度色，以及穿搭上當中性色用的顏色。', wear: '任何顏色都能用中性色收斂；可以拉開明度做對比，也可以深淺相近。' },
+  ];
+  const CW_PART_ORDER = [['top', '上衣'], ['outer', '外套'], ['bottom', '褲子／下身'], ['shoes', '鞋子'], ['bag', '包包'], ['hat', '帽子'], ['accessory', '配件'], ['jewelry', '飾品'], ['socks', '襪子'], ['_other', '其他']];
+  // ---- 色彩換算：sRGB HEX ↔ OKLab ↔ OKLCH ----
+  const cwLin = v => { v /= 255; return v > 0.04045 ? Math.pow((v + 0.055) / 1.055, 2.4) : v / 12.92; };
+  const cwGam = v => v <= 0.0031308 ? 12.92 * v : 1.055 * Math.pow(v, 1 / 2.4) - 0.055;
+  function cwHexToOklab(hex){
+    const m = /^#?([0-9a-f]{6})$/i.exec(hex || '');
+    if(!m) return null;
+    const n = parseInt(m[1], 16);
+    const r = cwLin(n >> 16), g = cwLin((n >> 8) & 255), b = cwLin(n & 255);
+    const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b);
+    const mm = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b);
+    const s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
+    return { L: 0.2104542553 * l + 0.7936177850 * mm - 0.0040720468 * s, a: 1.9779984951 * l - 2.4285922050 * mm + 0.4505937099 * s, b: 0.0259040371 * l + 0.7827717662 * mm - 0.8086757660 * s };
+  }
+  function cwHexToOklch(hex){
+    const o = cwHexToOklab(hex);
+    if(!o) return null;
+    const C = Math.hypot(o.a, o.b);
+    let H = Math.atan2(o.b, o.a) * 180 / Math.PI;
+    if(H < 0) H += 360;
+    // 無彩色沒有色相：不保留計算出來的角度，避免被當成紅色或黃色
+    return { L: o.L, C, H: C < CW_CFG.achroC ? null : H };
+  }
+  function cwOklchToLinRgb(L, C, H){
+    const h = (H || 0) * Math.PI / 180, a = C * Math.cos(h), b = C * Math.sin(h);
+    const l = Math.pow(L + 0.3963377774 * a + 0.2158037573 * b, 3);
+    const m = Math.pow(L - 0.1055613458 * a - 0.0638541728 * b, 3);
+    const s = Math.pow(L - 0.0894841775 * a - 1.2914855480 * b, 3);
+    return [4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s, -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s, -0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s];
+  }
+  const cwInGamut = rgb => rgb.every(v => v >= -1e-6 && v <= 1 + 1e-6);   // 嚴格判斷：極暗時一點負值也會讓色塊和數字差很多
+  const cwToHex = rgb => '#' + rgb.map(v => Math.round(Math.max(0, Math.min(1, cwGam(Math.max(0, Math.min(1, v))))) * 255).toString(16).padStart(2, '0')).join('');
+  // 色域裁切：固定明度、色相，往下調彩度直到落在 sRGB 內。回傳實際顯示用的值（色塊與數字一致）
+  function cwClip(L, C, H){
+    L = Math.max(0, Math.min(1, L));
+    C = Math.max(0, C || 0);
+    if(H == null || C < 1e-6) return { L, C: 0, H: null, hex: cwToHex(cwOklchToLinRgb(L, 0, 0)), clipped: false, reqC: C };
+    if(cwInGamut(cwOklchToLinRgb(L, C, H))) return { L, C, H, hex: cwToHex(cwOklchToLinRgb(L, C, H)), clipped: false, reqC: C };
+    let lo = 0, hi = C;
+    for(let i = 0; i < 24; i++){ const mid = (lo + hi) / 2; if(cwInGamut(cwOklchToLinRgb(L, mid, H))) lo = mid; else hi = mid; }
+    // 顯示值以實際輸出的 HEX 重新量一次，確保數字和色塊一致
+    const hex = cwToHex(cwOklchToLinRgb(L, lo, H));
+    const back = cwHexToOklch(hex);
+    return { L: back.L, C: back.C, H: back.H == null ? null : back.H, hex, clipped: true, reqC: C };
+  }
+  function cwDeltaE(hexA, hexB){
+    const a = cwHexToOklab(hexA), b = cwHexToOklab(hexB);
+    if(!a || !b) return null;
+    return Math.hypot(a.L - b.L, a.a - b.a, a.b - b.b);
+  }
+  const cwGap = (a, b) => { const d = Math.abs(a - b) % 360; return Math.min(d, 360 - d); };
+  const cwWrap = h => ((h % 360) + 360) % 360;
+  function cwClassOf(C){ return C < CW_CFG.achroC ? 'achro' : C < CW_CFG.lowC ? 'low' : 'chroma'; }
+  const CW_CLASS_TEXT = { achro: '無彩色', low: '低彩度', chroma: '有彩色' };
+  // 色表（唯一來源 colorFamilies）→ OKLCH；多色/花紋等沒有 HEX 的顏色回傳 null
+  const cwColorCache = {};
+  function cwColorOf(name){
+    const hex = colorHexOf(name);
+    const key = name + '|' + hex;
+    if(key in cwColorCache) return cwColorCache[key];
+    const o = /^#[0-9a-f]{6}$/i.test(hex || '') ? cwHexToOklch(hex) : null;
+    return (cwColorCache[key] = o ? { name, hex, ...o, cls: cwClassOf(o.C), engineNeutral: colorClassOf(name) === 'neutral' } : null);
+  }
+  // ---- 配色計算 ----
+  // 同色系／無彩色的明度階梯：去掉重複色塊（純黑、純白、極端明度時常會撞在一起）
+  function cwLadder(base){
+    const steps = base.H == null ? [0.22, 0.38, 0.54, 0.7, 0.86, 0.97] : [-0.3, -0.15, 0, 0.15, 0.25].map(d => base.L + d);
+    const out = [];
+    const push = sw => { if(!out.some(x => x.hex === sw.hex || Math.abs(x.L - sw.L) < 0.03)) out.push(sw); };
+    push({ ...cwClip(base.L, base.C, base.H), isBase: true });
+    steps.forEach(L => {
+      const LL = Math.max(0.12, Math.min(0.98, L));
+      // 彩度跟著明度往兩端縮小，避免深淺兩端被色域裁到變形
+      const k = base.H == null ? 0 : Math.max(0.35, 1 - Math.abs(LL - base.L) * 1.4);
+      push(cwClip(LL, base.C * k, base.H));
+    });
+    return out.sort((a, b) => a.L - b.L);
+  }
+  // 服裝配色變化：理論／低彩度／深色／淺色（同一列若色塊相同只留一個）
+  function cwVariants(L, C, H){
+    const v = [
+      { k: 'theory', label: '理論', ...cwClip(L, C, H) },
+      { k: 'muted', label: '低彩度', ...cwClip(L, C * 0.4, H) },
+      // 深淺各差 0.2；已經接近純黑／純白時不反向變亮／變暗，改成和理論色相同（會被標成重複）
+      { k: 'dark', label: '深色', ...cwClip(Math.min(L, Math.max(0.08, L - 0.2)), C, H) },
+      { k: 'light', label: '淺色', ...cwClip(Math.max(L, Math.min(0.98, L + 0.2)), C, H) },
+    ];
+    v.forEach((x, i) => { x.dup = v.slice(0, i).some(y => y.hex === x.hex); });
+    return v;
+  }
+  function cwSchemeTargets(base, modeKey){
+    const mode = CW_MODES.find(m => m.key === modeKey);
+    if(!mode || base.H == null || modeKey === 'neutral' || modeKey === 'mono') return [];
+    return mode.offs.map(o => { const H = cwWrap(base.H + o); return { off: o, H, label: `${o > 0 ? '+' : ''}${o}°`, variants: cwVariants(base.L, base.C, H) }; });
+  }
+  // ---- 衣櫃反查（只讀；只看在衣櫃的單品；不看天氣、冷卻、穿著頻率、評分）----
+  // 每件單品的顏色：主色、副色、雙面穿另一面（只用明確填寫的 reverse.colors，不自行推論）
+  function cwItemColors(it){
+    const out = [];
+    (it.colors || []).forEach((c, i) => out.push({ c, role: i === 0 ? '主色' : '副色' }));
+    ((it.reverse && it.reverse.colors) || []).forEach(c => out.push({ c, role: '另一面' }));
+    return out;
+  }
+  const cwPartOf = it => { const p = (typeof wishPartOf === 'function' ? wishPartOf(it).part : slotOf(it)) || '_other'; return CW_PART_ORDER.some(([k]) => k === p) ? p : '_other'; };
+  // test(c)：回傳命中標籤（字串）或 null。同一件單品只出現一次，保留所有命中的顏色與主副色
+  function cwCollect(test){
+    const items = [];
+    let multi = 0;
+    ownedItems().forEach(it => {
+      const cols = cwItemColors(it);
+      if(cols.some(x => x.c === '多色/花紋')) multi++;
+      const hits = [];
+      cols.forEach(x => { const info = cwColorOf(x.c); if(!info) return; const tag = test(info); if(tag) hits.push({ c: x.c, role: x.role, tag, hex: info.hex, cls: info.cls }); });
+      if(hits.length) items.push({ it, hits, part: cwPartOf(it), mainHit: hits.some(h => h.role === '主色') });
+    });
+    return { items, multi };
+  }
+  function cwMatchHue(base, modeKey){
+    if(base.H == null) return null;
+    const mode = CW_MODES.find(m => m.key === modeKey);
+    if(!mode || modeKey === 'neutral') return null;
+    const targets = modeKey === 'mono' ? [{ H: base.H, label: '同色相' }] : [{ H: base.H, label: '基準色相' }, ...mode.offs.map(o => ({ H: cwWrap(base.H + o), label: `${o > 0 ? '+' : ''}${o}°` }))];
+    return cwCollect(info => {
+      if(info.cls === 'achro' || info.H == null) return null;   // 無彩色不會被任何色相命中
+      const tol = modeKey === 'mono' ? CW_CFG.monoTol : info.cls === 'low' ? CW_CFG.tolLow : CW_CFG.tol;
+      const t = targets.find(t => cwGap(info.H, t.H) <= tol);
+      return t ? t.label : null;
+    });
+  }
+  // 無彩色基準的同色系：衣櫃裡的無彩色，依明度排列（不指定色相）
+  function cwMatchAchro(){ return cwCollect(info => info.cls === 'achro' ? '無彩色' : null); }
+  // 中性色搭配：分類依據分開標示（色彩學的無彩色／低彩度，以及自動穿搭 colorClassOf 的服裝中性色，只讀參考）
+  function cwNeutralTag(info){
+    if(info.cls === 'achro') return '無彩色';
+    if(info.cls === 'low') return '低彩度';
+    if(info.engineNeutral) return '服裝中性色';
+    return null;
+  }
+  function cwMatchNeutral(){ return cwCollect(cwNeutralTag); }
+  function cwMatchNear(hex){
+    return cwCollect(info => { const d = cwDeltaE(hex, info.hex); return d == null ? null : d <= CW_CFG.nearDE ? `接近（色差 ${d.toFixed(3)}）` : d <= CW_CFG.likeDE ? `相近（色差 ${d.toFixed(3)}）` : null; });
+  }
+  // 衣櫃實際用到的顏色（排除多色），附件數
+  function cwUsedColors(){
+    const cnt = {};
+    ownedItems().forEach(it => cwItemColors(it).forEach(x => { cnt[x.c] = (cnt[x.c] || 0) + 1; }));
+    return colorFamilies().map(c => ({ name: c.name, n: cnt[c.name] || 0, info: cwColorOf(c.name) })).filter(x => x.info);
+  }
+  // 預設基準色：衣櫃最常用的有彩色主色（沒有就用灰）
+  function cwDefaultBase(){
+    const cnt = {};
+    ownedItems().forEach(it => { const c = (it.colors || [])[0]; const i = c && cwColorOf(c); if(i && i.cls === 'chroma') cnt[c] = (cnt[c] || 0) + 1; });
+    const top = Object.entries(cnt).sort((a, b) => b[1] - a[1])[0];
+    const info = cwColorOf(top ? top[0] : '灰') || cwHexToOklch('#9aa0a6');
+    return { L: info.L, C: info.C, H: info.H, hueMem: info.H, src: { type: 'color', name: top ? top[0] : '灰', hex: info.hex }, exactHex: info.hex ? info.hex.toLowerCase() : null };
+  }
+
+  // ---- 介面（狀態只在記憶體：重新整理後回到預設，不存任何資料）----
+  const cwState = { base: null, mode: 'comp', showDots: true, allColors: false, itemQuery: '', srcTab: 'color' };
+  const cwBaseShown = () => {
+    const b = cwState.base;
+    if(b.exactHex){ const o = cwHexToOklch(b.exactHex); return { L: o.L, C: o.C, H: o.H, hex: b.exactHex, clipped: false, reqC: o.C }; }
+    return cwClip(b.L, b.C, b.H);
+  };
+  function cwSetBase(L, C, H, src){
+    const b = cwState.base || {};
+    const hueMem = H != null ? H : b.hueMem;
+    cwState.base = { L: Math.max(0, Math.min(1, L)), C: Math.max(0, C), H: (C < CW_CFG.achroC) ? null : (H != null ? H : null), hueMem, src, exactHex: src && src.hex ? src.hex.toLowerCase() : null };
+    cwRender();
+  }
+  function cwSetBaseFromHex(hex, src){
+    const o = cwHexToOklch(hex);
+    if(!o) return false;
+    cwSetBase(o.L, o.C, o.H, { ...src, hex });
+    return true;
+  }
+  const cwPct = v => Math.round(v * 100);
+  const cwSw = (hex, size, extra) => `<span class="inline-block rounded-md shrink-0" style="width:${size}px;height:${size}px;background:${hex};border:1px solid rgba(15,27,45,0.2);${extra || ''}"></span>`;
+  // 色輪：72 段 × 5 圈的扇形（每段顏色事先換算成 HEX，不用 CSS 漸層，避免和 OKLCH 位置不一致）
+  const cwPt = (r, deg) => [r * Math.cos(deg * Math.PI / 180), -r * Math.sin(deg * Math.PI / 180)];
+  const cwWheelCache = { key: null, paths: '' };
+  // 色環扇形只跟明度有關：同一明度重複使用，拖曳時不重算
+  function cwWheelPaths(L){
+    const key = L.toFixed(2);
+    if(cwWheelCache.key === key) return cwWheelCache.paths;
+    const R = 1, rings = 5, segs = 72, pt = cwPt;
+    let paths = '';
+    for(let k = 0; k < rings; k++){
+      const r0 = (k / rings) * R, r1 = ((k + 1) / rings) * R, C = ((k + 0.5) / rings) * CW_CFG.wheelCMax;
+      for(let i = 0; i < segs; i++){
+        const a0 = i * 5 - 2.6, a1 = i * 5 + 2.6;
+        const [x0, y0] = pt(r0, a0), [x1, y1] = pt(r1, a0), [x2, y2] = pt(r1, a1), [x3, y3] = pt(r0, a1);
+        paths += `<path d="M${x0.toFixed(3)} ${y0.toFixed(3)}L${x1.toFixed(3)} ${y1.toFixed(3)}A${r1} ${r1} 0 0 0 ${x2.toFixed(3)} ${y2.toFixed(3)}L${x3.toFixed(3)} ${y3.toFixed(3)}${k ? `A${r0} ${r0} 0 0 1 ${x0.toFixed(3)} ${y0.toFixed(3)}` : ''}Z" fill="${cwClip(L, C, i * 5).hex}" stroke="${cwClip(L, C, i * 5).hex}" stroke-width="0.012"/>`;
+      }
+    }
+    cwWheelCache.key = key; cwWheelCache.paths = paths;
+    return paths;
+  }
+  function cwWheelInner(){
+    const shown = cwBaseShown();
+    const L = 0.72;   // 色輪固定用中高明度繪製，才看得清楚色相；實際顏色以基準色塊與標記點為準
+    const R = 1, pt = cwPt;
+    const paths = cwWheelPaths(L);
+    // 無彩色區（中心）
+    const achroR = (CW_CFG.achroC / CW_CFG.wheelCMax) * R;
+    let marks = `<circle cx="0" cy="0" r="${achroR.toFixed(3)}" fill="${cwClip(L, 0, null).hex}" stroke="rgba(15,27,45,0.35)" stroke-width="0.01"/>`;
+    marks += `<circle cx="0" cy="0" r="${((CW_CFG.lowC / CW_CFG.wheelCMax) * R).toFixed(3)}" fill="none" stroke="rgba(15,27,45,0.35)" stroke-width="0.008" stroke-dasharray="0.03 0.03"/>`;
+    const posOf = (C, H) => H == null ? [0, 0] : pt(Math.min(1.04, C / CW_CFG.wheelCMax), H);
+    if(cwState.showDots){
+      cwUsedColors().filter(x => x.n > 0).forEach(x => {
+        const [cx, cy] = posOf(x.info.C, x.info.H);
+        marks += `<circle cx="${cx.toFixed(3)}" cy="${cy.toFixed(3)}" r="0.035" fill="${x.info.hex}" stroke="#fff" stroke-width="0.012"><title>${escapeHtml(x.name)}（${x.n}）</title></circle>`;
+      });
+    }
+    const b = cwState.base;
+    if(b.H != null && cwState.mode !== 'neutral'){
+      const offs = cwState.mode === 'mono' ? [] : (CW_MODES.find(m => m.key === cwState.mode) || { offs: [] }).offs;
+      offs.forEach(o => {
+        const [x, y] = posOf(shown.C, cwWrap(b.H + o));
+        marks += `<line x1="0" y1="0" x2="${x.toFixed(3)}" y2="${y.toFixed(3)}" stroke="rgba(15,27,45,0.5)" stroke-width="0.01"/><circle cx="${x.toFixed(3)}" cy="${y.toFixed(3)}" r="0.06" fill="${cwClip(b.L, b.C, cwWrap(b.H + o)).hex}" stroke="#0F1B2D" stroke-width="0.018"/>`;
+      });
+    }
+    const [bx, by] = posOf(shown.C, shown.H);   // 標記放在實際顯示的值（超出色域時是降彩度後的位置）
+    marks += `<line x1="0" y1="0" x2="${bx.toFixed(3)}" y2="${by.toFixed(3)}" stroke="#0F1B2D" stroke-width="0.014"/><circle id="cwHandle" cx="${bx.toFixed(3)}" cy="${by.toFixed(3)}" r="0.085" fill="${shown.hex}" stroke="#fff" stroke-width="0.03"/><circle cx="${bx.toFixed(3)}" cy="${by.toFixed(3)}" r="0.105" fill="none" stroke="#0F1B2D" stroke-width="0.015"/>`;
+    return paths + marks;
+  }
+  function cwWheelSvg(){
+    return `<svg id="cwWheel" viewBox="-1.12 -1.12 2.24 2.24" width="100%" style="max-width:300px;display:block;margin:0 auto;touch-action:none;cursor:pointer;-webkit-user-select:none;user-select:none;" role="img" aria-label="OKLCH 色輪">${cwWheelInner()}</svg>`;
+  }
+  function cwHitsHtml(res, emptyText){
+    if(!res) return '';
+    const groups = CW_PART_ORDER.map(([k, label]) => ({ k, label, items: res.items.filter(x => x.part === k) })).filter(g => g.items.length);
+    let html = '';
+    if(!groups.length) html += `<p class="text-xs py-3 opacity-70">${escapeHtml(emptyText)}</p>`;
+    groups.forEach(g => {
+      g.items.sort((a, b) => (b.mainHit - a.mainHit) || a.it.name.localeCompare(b.it.name));
+      html += `<details class="fsec" open><summary><span class="fsec-title">${g.label}</span><span class="fsec-val">${g.items.length} 件</span><span class="fsec-chev">▸</span></summary><div class="pb-2 space-y-1.5">` +
+        g.items.map(x => `<button type="button" class="cwItem btn-press w-full text-left rounded-lg px-2.5 py-2" style="background:rgba(15,27,45,0.04);min-height:44px;" data-id="${escapeHtml(x.it.id)}">
+          <p class="text-xs font-medium leading-snug">${escapeHtml(x.it.name)}</p>
+          <p class="mt-1 flex flex-wrap gap-1.5">${x.hits.map(h => `<span class="inline-flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded-full" style="background:rgba(15,27,45,0.07);">${cwSw(h.hex, 10, 'border-radius:999px;')}${escapeHtml(h.c)}・<b>${h.role}</b>・${escapeHtml(h.tag)}${h.cls === 'low' && !/低彩度/.test(h.tag) ? '・低彩度' : ''}</span>`).join('')}</p>
+        </button>`).join('') + `</div></details>`;
+    });
+    if(res.multi) html += `<p class="text-[10px] mt-1 opacity-60">另有 ${res.multi} 件多色／花紋單品沒有代表色，沒有比對，請自行判斷。</p>`;
+    return html;
+  }
+  function cwRender(){
+    const box = document.getElementById('cwBody');
+    if(!box || !cwState.base) return;
+    const b = cwState.base, shown = cwBaseShown();
+    const cls = cwClassOf(shown.C);
+    const src = b.src || {};
+    const srcText = src.type === 'color' ? `衣櫃顏色「${src.name}」（代表色）` : src.type === 'item' ? `單品「${src.itemName}」的${src.role}「${src.name}」（代表色）` : src.type === 'hex' ? `HEX 輸入` : src.type === 'wheel' ? '色輪選取' : src.type === 'slider' ? '滑桿調整' : '';
+    const engineTag = src.name && (src.type === 'color' || src.type === 'item') ? `・自動穿搭分類：${({ neutral: '中性', semi: '半中性', bright: '亮色' })[colorClassOf(src.name)] || '—'}` : '';
+    const achro = shown.H == null;
+    const mode = CW_MODES.find(m => m.key === cwState.mode);
+    const modeDisabled = m => achro && !['mono', 'neutral'].includes(m.key);
+    // 1. 基準色卡
+    let html = `<div class="tag-card p-4 mb-3"><div class="flex items-center gap-3">${cwSw(shown.hex, 56)}<div class="min-w-0 flex-1">
+      <p class="font-mono text-base font-bold" id="cwHexShown">${shown.hex}</p>
+      <p class="text-[11px] opacity-70 leading-relaxed">明度 ${cwPct(shown.L)}・彩度 ${shown.C.toFixed(3)}・色相 ${achro ? '無（無彩色）' : Math.round(shown.H) + '°'}</p>
+      <p class="text-[11px] leading-relaxed"><span class="px-1.5 py-0.5 rounded" style="background:rgba(15,27,45,0.08);">${CW_CLASS_TEXT[cls]}</span>${cls === 'low' ? '<span class="opacity-60">（色相僅供參考）</span>' : ''}<span class="opacity-60">${escapeHtml(engineTag)}</span></p>
+      <p class="text-[10px] opacity-55 leading-relaxed">${escapeHtml(srcText)}${shown.clipped ? '・<span style="color:var(--rust);">超出可顯示範圍，已降彩度</span>' : ''}</p></div></div>`;
+    // 來源切換
+    html += `<div class="grid grid-cols-3 gap-1 mt-3 p-1 rounded-full" style="background:rgba(15,27,45,0.06);">${[['color', '衣櫃顏色'], ['item', '從單品選'], ['hex', 'HEX']].map(([k, l]) => `<button type="button" class="cwSrc btn-press rounded-full text-xs" data-src="${k}" style="min-height:2.5rem;${cwState.srcTab === k ? 'background:var(--ink);color:var(--paper);font-weight:600;' : ''}">${l}</button>`).join('')}</div>`;
+    if(cwState.srcTab === 'color'){
+      const list = cwUsedColors().filter(x => cwState.allColors || x.n > 0).sort((a, b) => b.n - a.n);
+      html += `<div class="flex flex-wrap gap-1.5 mt-3">${list.map(x => `<button type="button" class="cwColor chip btn-press px-2.5 rounded-full text-xs inline-flex items-center gap-1.5" style="min-height:2.25rem;${src.type === 'color' && src.name === x.name ? 'outline:2px solid var(--ink);' : ''}" data-name="${escapeHtml(x.name)}">${cwSw(x.info.hex, 12, 'border-radius:999px;')}${escapeHtml(x.name)}<span class="opacity-50">${x.n}</span></button>`).join('')}</div>
+        <button type="button" id="cwAllColors" class="text-[11px] underline mt-2 opacity-70" style="min-height:2rem;">${cwState.allColors ? '只顯示衣櫃有用到的顏色' : '顯示色表全部顏色'}</button>`;
+    }else if(cwState.srcTab === 'item'){
+      html += `<input id="cwItemQ" type="search" value="${escapeHtml(cwState.itemQuery)}" placeholder="搜尋單品名稱" class="w-full mt-3 px-3 py-2.5 rounded-lg text-base" style="background:#fff;color:var(--ink);border:1px solid rgba(15,27,45,0.15);"><div id="cwItemList" class="mt-2 space-y-1.5"></div>`;
+    }else{
+      html += `<div class="flex gap-2 mt-3"><input id="cwHexIn" type="text" inputmode="text" autocapitalize="off" maxlength="7" placeholder="#3b5b92" value="${src.type === 'hex' ? escapeHtml(src.hex || '') : ''}" class="flex-1 px-3 py-2.5 rounded-lg text-base font-mono" style="background:#fff;color:var(--ink);border:1px solid rgba(15,27,45,0.15);"><button type="button" id="cwHexGo" class="btn-press px-4 rounded-lg text-sm whitespace-nowrap shrink-0" style="background:var(--ink);color:var(--paper);min-height:2.75rem;">套用</button></div><p id="cwHexMsg" class="text-[11px] mt-1 hidden" style="color:var(--rust);"></p>`;
+    }
+    html += `</div>`;
+    // 2. 色輪＋滑桿
+    html += `<div class="tag-card p-4 mb-3"><p class="font-display text-xs tracking-widest mb-2" style="color:var(--rust);">色輪（OKLCH）</p>${cwWheelSvg()}
+      <p class="text-[10px] opacity-55 mt-2 leading-relaxed">點或拖曳色輪：角度＝色相、離中心越遠彩度越高；虛線圈內是低彩度，中心是無彩色。色環固定以中等明度繪製，方便看色相；實際顏色看上方基準色塊與色輪上的標記點。</p>
+      <label class="flex items-center gap-2 mt-2 text-xs" style="min-height:2.25rem;"><input type="checkbox" id="cwDots" ${cwState.showDots ? 'checked' : ''} style="width:20px;height:20px;">顯示衣櫃顏色點</label>
+      <div class="space-y-2 mt-2">
+        <label class="block text-xs"><span class="flex justify-between"><span>色相</span><span class="font-mono" id="cwHv">${b.H == null ? (b.hueMem != null ? '（無彩色）' : '—') : Math.round(b.H) + '°'}</span></span><input type="range" id="cwH" min="0" max="359" step="1" value="${Math.round(b.H != null ? b.H : (b.hueMem || 0))}" class="w-full" style="accent-color:var(--thread);"></label>
+        <label class="block text-xs"><span class="flex justify-between"><span>明度</span><span class="font-mono" id="cwLv">${cwPct(b.L)}</span></span><input type="range" id="cwL" min="0" max="100" step="1" value="${cwPct(b.L)}" class="w-full" style="accent-color:var(--thread);"></label>
+        <label class="block text-xs"><span class="flex justify-between"><span>彩度</span><span class="font-mono" id="cwCv">${b.C.toFixed(3)}</span></span><input type="range" id="cwC" min="0" max="0.3" step="0.005" value="${b.C.toFixed(3)}" class="w-full" style="accent-color:var(--thread);" ${b.H == null && b.hueMem == null ? 'disabled' : ''}></label>
+        ${b.H == null && b.hueMem == null ? '<p class="text-[10px] opacity-60">無彩色沒有色相：要加彩度，請先在色輪或色相滑桿選一個色相。</p>' : ''}
+      </div></div>`;
+    // 3. 配色模式
+    html += `<div class="flex gap-1.5 overflow-x-auto pb-1 mb-2" style="-webkit-overflow-scrolling:touch;">${CW_MODES.map(m => `<button type="button" class="cwMode btn-press shrink-0 px-3 rounded-full text-xs" data-mode="${m.key}" style="min-height:2.5rem;${cwState.mode === m.key ? 'background:var(--thread);color:var(--ink);font-weight:600;' : 'background:rgba(244,239,227,0.1);color:var(--paper);'}${modeDisabled(m) ? 'opacity:0.35;' : ''}" ${modeDisabled(m) ? 'aria-disabled="true"' : ''}>${m.label}</button>`).join('')}</div>`;
+    html += `<div class="tag-card p-4 mb-3"><p class="font-display text-xs tracking-widest" style="color:var(--rust);">${mode.label}</p><p class="text-xs mt-1 leading-relaxed">${mode.why}</p><p class="text-xs mt-0.5 leading-relaxed opacity-70">穿搭：${mode.wear}</p>`;
+    if(modeDisabled(mode)){
+      html += `<p class="text-xs mt-2 p-2 rounded-lg" style="background:rgba(180,83,42,0.1);">無彩色沒有色相，不能算${mode.label}；它可以和任何色相搭配。可以看「同色系」的明度變化，或「中性色」搭配。</p>`;
+    }else if(mode.key === 'mono'){
+      html += `<p class="text-[11px] mt-2 opacity-60">${achro ? '無彩色的明度變化（不指定色相）' : '同色相的明度、彩度變化'}：</p><div class="flex flex-wrap gap-2 mt-1">${cwLadder({ L: shown.L, C: shown.C, H: shown.H }).map(s => `<div class="text-center" style="width:52px;">${cwSw(s.hex, 44, s.isBase ? 'outline:2px solid var(--ink);outline-offset:1px;' : '')}<p class="font-mono text-[9px] mt-0.5">${s.hex}</p></div>`).join('')}</div>`;
+    }else if(mode.key === 'neutral'){
+      const used = cwUsedColors().filter(x => x.n > 0 && cwNeutralTag(x.info));
+      const grp = (title, f) => { const xs = used.filter(f).sort((a, c) => a.info.L - c.info.L); return xs.length ? `<p class="text-[11px] mt-2 opacity-70">${title}</p><div class="flex flex-wrap gap-1.5 mt-1">${xs.map(x => `<span class="inline-flex items-center gap-1 text-[10px] px-1.5 py-1 rounded-full" style="background:rgba(15,27,45,0.06);">${cwSw(x.info.hex, 12, 'border-radius:999px;')}${escapeHtml(x.name)}<span class="opacity-50">明度 ${cwPct(x.info.L)}</span></span>`).join('')}</div>` : ''; };
+      html += grp('無彩色（色彩學：OKLCH 彩度 < 0.02）', x => x.info.cls === 'achro');
+      html += grp('低彩度（色彩學：彩度 0.02～0.06，色相不明顯）', x => x.info.cls === 'low');
+      html += grp('服裝中性色（自動穿搭 colorClassOf 的中性分類，只讀參考；例如海軍藍）', x => x.info.cls === 'chroma' && x.info.engineNeutral);
+      html += `<p class="text-[10px] mt-2 opacity-55">只列衣櫃有用到的顏色，依明度由深到淺。</p>`;
+    }else{
+      const targets = cwSchemeTargets({ L: shown.L, C: shown.C, H: shown.H }, mode.key);
+      html += `<div class="mt-2 space-y-2">` + [{ label: '基準', variants: cwVariants(shown.L, shown.C, shown.H) }, ...targets].map(t => `<div><p class="text-[10px] opacity-60">${t.label === '基準' ? '基準色' : `色相 ${t.label}（${Math.round(t.H)}°）`}</p><div class="grid grid-cols-4 gap-1.5 mt-0.5">${t.variants.map(v => `<div class="text-center${v.dup ? ' opacity-30' : ''}">${cwSw(v.hex, 40, 'width:100%;height:36px;')}<p class="text-[9px] mt-0.5">${v.label}${v.clipped ? '<span style="color:var(--rust);">＊</span>' : ''}</p><p class="font-mono text-[9px] opacity-70">${v.hex}</p></div>`).join('')}</div></div>`).join('') + `</div>
+        <p class="text-[10px] mt-2 opacity-55 leading-relaxed">＊超出可顯示範圍，已降低彩度（數字與色塊都是降彩度後的實際值）。淡色的格子表示和左邊同色。這些是探索用的色塊，不評好壞。</p>`;
+    }
+    html += `</div>`;
+    // 4. 衣櫃反查（色相關係）＋接近色（感知色差），分開呈現
+    let hueRes = null, hueEmpty = '';
+    if(mode.key === 'neutral'){ hueRes = cwMatchNeutral(); hueEmpty = '衣櫃裡沒有中性色單品'; }
+    else if(achro && mode.key === 'mono'){ hueRes = cwMatchAchro(); hueEmpty = '衣櫃裡沒有無彩色單品'; }
+    else if(!modeDisabled(mode)){ hueRes = cwMatchHue({ L: shown.L, C: shown.C, H: shown.H }, mode.key); hueEmpty = '衣櫃裡沒有這個配色的單品'; }
+    html += `<div class="tag-card p-4 mb-3"><p class="font-display text-xs tracking-widest" style="color:var(--rust);">衣櫃反查：${mode.key === 'neutral' ? '中性色' : achro && mode.key === 'mono' ? '無彩色' : '色相關係'}</p>
+      <p class="text-[10px] opacity-60 leading-relaxed mt-0.5">${mode.key === 'neutral' ? '依分類依據標示（無彩色／低彩度／服裝中性色）' : achro && mode.key === 'mono' ? '衣櫃中的無彩色單品' : `色相差 ±${CW_CFG.tol}°（低彩度 ±${CW_CFG.tolLow}°、同色系 ±${CW_CFG.monoTol}°）；無彩色不參與`}。只看在衣櫃的單品，不看天氣、冷卻、頻率。</p>
+      ${hueRes ? cwHitsHtml(hueRes, hueEmpty) : '<p class="text-xs py-3 opacity-70">無彩色基準沒有色相關係可以反查。</p>'}</div>`;
+    const nearRes = cwMatchNear(shown.hex);
+    html += `<div class="tag-card p-4 mb-3"><p class="font-display text-xs tracking-widest" style="color:var(--rust);">接近色（感知色差）</p>
+      <p class="text-[10px] opacity-60 leading-relaxed mt-0.5">和目前基準色 ${shown.hex} 的 OKLab 色差：≤ ${CW_CFG.nearDE} 接近、≤ ${CW_CFG.likeDE} 相近（依顏色名稱的代表色）。</p>
+      ${cwHitsHtml(nearRes, '衣櫃裡沒有接近這個顏色的單品')}</div>`;
+    html += `<p class="text-[11px] leading-relaxed px-1 mb-2" style="color:rgba(244,239,227,0.6);">顏色相符不代表版型、風格、天氣一定相容；色相關係和接近色都只描述顏色，不是單品相似度，也不是整套穿搭相容性。顏色以名稱的代表色計算，可能和實物不同。</p>
+      <p class="text-[10px] leading-relaxed px-1 mb-4" style="color:rgba(244,239,227,0.45);">配色研究使用感知色輪（OKLCH）；自動搭配裡內搭提議的「色輪配色」標示用的是另一種計算方式（HSL），兩邊的「互補」等名稱可能不同。</p>`;
+    box.innerHTML = html;
+    cwBind();
+  }
+  function cwRenderItemList(){
+    const list = document.getElementById('cwItemList');
+    if(!list) return;
+    const q = cwState.itemQuery.trim().toLowerCase();
+    const its = ownedItems().filter(it => !q || (it.name || '').toLowerCase().includes(q)).slice(0, 30);
+    list.innerHTML = its.length ? its.map(it => `<div class="rounded-lg px-2.5 py-2" style="background:rgba(15,27,45,0.04);"><p class="text-xs font-medium">${escapeHtml(it.name)}</p><div class="flex flex-wrap gap-1.5 mt-1">${cwItemColors(it).map(x => { const info = cwColorOf(x.c); return info ? `<button type="button" class="cwItemColor chip btn-press px-2 rounded-full text-[11px] inline-flex items-center gap-1" style="min-height:2.25rem;" data-id="${escapeHtml(it.id)}" data-c="${escapeHtml(x.c)}" data-role="${x.role}">${cwSw(info.hex, 11, 'border-radius:999px;')}${escapeHtml(x.c)}・${x.role}</button>` : `<span class="text-[11px] opacity-50 px-1">${escapeHtml(x.c)}（沒有代表色）</span>`; }).join('')}</div></div>`).join('') + (ownedItems().length > 30 && !q ? '<p class="text-[10px] opacity-50">只列前 30 件，請用搜尋縮小範圍</p>' : '') : '<p class="text-xs opacity-60 py-2">沒有符合的單品</p>';
+    list.querySelectorAll('.cwItemColor').forEach(btn => btn.addEventListener('click', () => {
+      const it = wardrobe.find(w => w.id === btn.dataset.id);
+      const info = cwColorOf(btn.dataset.c);
+      if(!it || !info) return;
+      cwSetBase(info.L, info.C, info.H, { type: 'item', name: btn.dataset.c, itemName: it.name, role: btn.dataset.role, hex: info.hex });
+    }));
+  }
+  function cwBind(){
+    const box = document.getElementById('cwBody');
+    box.querySelectorAll('.cwSrc').forEach(btn => btn.addEventListener('click', () => { cwState.srcTab = btn.dataset.src; cwRender(); }));
+    box.querySelectorAll('.cwColor').forEach(btn => btn.addEventListener('click', () => { const info = cwColorOf(btn.dataset.name); if(info) cwSetBase(info.L, info.C, info.H, { type: 'color', name: btn.dataset.name, hex: info.hex }); }));
+    const all = document.getElementById('cwAllColors');
+    if(all) all.addEventListener('click', () => { cwState.allColors = !cwState.allColors; cwRender(); });
+    const q = document.getElementById('cwItemQ');
+    if(q){ cwRenderItemList(); q.addEventListener('input', () => { cwState.itemQuery = q.value; cwRenderItemList(); }); }
+    const go = document.getElementById('cwHexGo');
+    if(go){
+      const apply = () => {
+        const v = document.getElementById('cwHexIn').value.trim();
+        const hex = (v.startsWith('#') ? v : '#' + v).toLowerCase();
+        if(!/^#[0-9a-f]{6}$/.test(hex)){ const m = document.getElementById('cwHexMsg'); m.textContent = '請輸入 6 位的色碼，例如 #3b5b92'; m.classList.remove('hidden'); return; }
+        cwSetBaseFromHex(hex, { type: 'hex', hex });
+      };
+      go.addEventListener('click', apply);
+      document.getElementById('cwHexIn').addEventListener('keydown', e => { if(e.key === 'Enter'){ e.preventDefault(); apply(); } });
+    }
+    box.querySelectorAll('.cwMode').forEach(btn => btn.addEventListener('click', () => { cwState.mode = btn.dataset.mode; cwRender(); }));
+    const dots = document.getElementById('cwDots');
+    if(dots) dots.addEventListener('change', () => { cwState.showDots = dots.checked; cwRender(); });
+    // 滑桿：拖動時只更新數字與色輪（不整頁重畫，避免手指被打斷）；放開時再更新全部
+    const b = () => cwState.base;
+    const sl = (id, fn) => { const el = document.getElementById(id); if(!el) return; el.addEventListener('input', () => fn(el, false)); el.addEventListener('change', () => fn(el, true)); };
+    const live = full => { if(full) cwRender(); else cwRefreshLive(); };
+    sl('cwH', (el, full) => { const H = +el.value; const bb = b(); bb.exactHex = null; bb.hueMem = H; if(bb.C >= CW_CFG.achroC) bb.H = H; bb.src = { type: 'slider' }; live(full); });
+    sl('cwL', (el, full) => { b().exactHex = null; b().L = +el.value / 100; b().src = { type: 'slider' }; live(full); });
+    sl('cwC', (el, full) => { const bb = b(); bb.exactHex = null; bb.C = +el.value; bb.H = bb.C < CW_CFG.achroC ? null : (bb.hueMem != null ? bb.hueMem : null); bb.src = { type: 'slider' }; live(full); });
+    cwBindWheel();
+    box.querySelectorAll('.cwItem').forEach(btn => btn.addEventListener('click', () => openWardrobeItemDetail(btn.dataset.id)));
+  }
+  // 滑桿拖動中的輕量更新：色輪、數字、基準色塊
+  function cwRefreshLive(){
+    const b = cwState.base, shown = cwBaseShown();
+    const w = document.getElementById('cwWheel');
+    if(w) w.innerHTML = cwWheelInner();   // 只換內容，保留色輪元素本身（拖曳中的手指不會斷）
+    const set = (id, t) => { const el = document.getElementById(id); if(el) el.textContent = t; };
+    set('cwHv', b.H == null ? '（無彩色）' : Math.round(b.H) + '°');
+    set('cwLv', cwPct(b.L));
+    set('cwCv', b.C.toFixed(3));
+    set('cwHexShown', shown.hex);
+    const sv = (id, v) => { const el = document.getElementById(id); if(el && document.activeElement !== el) el.value = v; };
+    sv('cwH', Math.round(b.H != null ? b.H : (b.hueMem || 0)));
+    sv('cwL', cwPct(b.L));
+    sv('cwC', b.C.toFixed(3));
+  }
+  function cwBindWheel(){
+    const svg = document.getElementById('cwWheel');
+    if(!svg) return;
+    let dragging = false;
+    const pick = (e, full) => {
+      const r = svg.getBoundingClientRect();
+      const x = ((e.clientX - r.left) / r.width) * 2.24 - 1.12, y = ((e.clientY - r.top) / r.height) * 2.24 - 1.12;
+      const rad = Math.min(1, Math.hypot(x, y));
+      let H = Math.atan2(-y, x) * 180 / Math.PI; if(H < 0) H += 360;
+      const C = rad * CW_CFG.wheelCMax;
+      const bb = cwState.base;
+      bb.exactHex = null; bb.C = C; bb.hueMem = H; bb.H = C < CW_CFG.achroC ? null : H; bb.src = { type: 'wheel' };
+      if(full) cwRender(); else cwRefreshLive();
+    };
+    // 只有色輪本身攔截觸控（touch-action:none），頁面其他地方照常捲動
+    svg.addEventListener('pointerdown', e => { dragging = true; try{ svg.setPointerCapture(e.pointerId); }catch(err){} e.preventDefault(); pick(e, false); });
+    svg.addEventListener('pointermove', e => { if(dragging){ e.preventDefault(); pick(e, false); } });
+    const end = e => { if(!dragging) return; dragging = false; pick(e, true); };
+    svg.addEventListener('pointerup', end);
+    svg.addEventListener('pointercancel', () => { if(dragging){ dragging = false; cwRender(); } });
+  }
+  function cwOpen(){
+    if(!cwState.base) cwState.base = cwDefaultBase();
+    cwRender();
   }
 
   function scoreColorFor(v){ return v >= 70 ? 'var(--sage)' : v >= 40 ? '#8a6d10' : 'var(--rust)'; }
@@ -11475,7 +11909,7 @@
   let compatStyle = null;
   const outfitSecOpen = new Set();   // 搭配設定裡展開中的區塊（重畫時保留）
   // 版本標記：確認手機上開的是不是最新版（每次改版更新）
-  const APP_VERSION = '2026-12-13 v5.18（願望清單相似度）';
+  const APP_VERSION = '2026-12-13 v5.19-beta（配色研究）';
   const ACCENT_MODE_INFO = {
     free: { label: '自由搭配', desc: '不限制次數，配色檢查通過就可以用（預設）' },
     none: { label: '不使用亮色點綴', desc: '內搭、襪子、帽子、包包只用黑白灰或呼應這套已有的顏色' },
@@ -12134,8 +12568,10 @@
   }
   function setOutfitMode(mode){
     const insp = mode === 'insp';
-    document.getElementById('otAutoPane').classList.toggle('hidden', insp);
+    const color = mode === 'color';   // v5.19 配色研究
+    document.getElementById('otAutoPane').classList.toggle('hidden', insp || color);
     document.getElementById('otInspPane').classList.toggle('hidden', !insp);
+    const cp = document.getElementById('otColorPane'); if(cp) cp.classList.toggle('hidden', !color);
     document.querySelectorAll('.otModeBtn').forEach(b => {
       const on = b.dataset.mode === mode;
       b.style.background = on ? 'var(--thread)' : 'transparent';
@@ -12143,8 +12579,10 @@
       b.style.fontWeight = on ? '600' : '400';
       b.setAttribute('aria-selected', on ? 'true' : 'false');
     });
-    try{ localStorage.setItem('outfitMode', mode); }catch(e){}
+    // 配色分頁不記住（C6：不持久化狀態），只記自動搭配／靈感
+    if(!color){ try{ localStorage.setItem('outfitMode', mode); }catch(e){} }
     if(insp) renderInspList();
+    if(color && typeof cwOpen === 'function') cwOpen();
   }
 
   // ---- 查看 ----
