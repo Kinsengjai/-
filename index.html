@@ -505,10 +505,9 @@
         <label class="block text-xs font-medium mb-1 opacity-70">喜愛度（選填）</label>
         <div id="wRatingPicker" class="flex items-center mb-3"></div>
 
-        <details class="mb-3 rounded-lg" style="background:rgba(15,27,45,0.04);">
-          <summary class="px-3 py-2 text-xs cursor-pointer opacity-70">更多屬性（依類別顯示，用於評分，建議填寫）</summary>
-          <div id="wAttrPanel" class="px-3 pb-3 space-y-3"></div>
-        </details>
+        <label class="block text-xs font-medium mb-1 opacity-70">屬性（全部選填，依類別與部位顯示；用於相似度分析，只填知道的就好）</label>
+        <div id="wAttrPanel" class="mb-1 text-sm"></div>
+        <div id="wSizeBox" class="mb-3 text-sm"></div>
 
         <div class="grid grid-cols-2 gap-3 mb-4">
           <div>
@@ -532,14 +531,14 @@
       <div class="flex items-center justify-between mb-2 px-1">
         <p class="font-display text-xs tracking-widest" style="color:rgba(244,239,227,0.45);">想買的東西 <span id="wishlistCount"></span></p>
         <div class="flex items-center gap-3">
-          <button id="wishlistSortToggle" type="button" class="text-[11px] underline" style="color:var(--thread-soft);">依評分排序</button>
+          <button id="wishlistSortToggle" type="button" class="text-[11px] underline" style="color:var(--thread-soft);">依舊版評分排序</button>
           <button id="wishlistSelectModeToggle" type="button" class="text-[11px] underline" style="color:var(--thread-soft);">勾選計算金額</button>
         </div>
       </div>
       <p id="wishlistSortNote" class="text-[11px] mb-2 px-1 opacity-40">依優先順序排列，#1 最想買；用 ▲▼ 調整，新加入的項目會排在最後</p>
 
       <details class="mb-3 rounded-lg" style="background:rgba(244,239,227,0.04);">
-        <summary class="px-4 py-3 text-xs font-display tracking-widest cursor-pointer" style="color:rgba(244,239,227,0.6);">評分設定（權重與飽和件數）</summary>
+        <summary class="px-4 py-3 text-xs font-display tracking-widest cursor-pointer" style="color:rgba(244,239,227,0.6);">舊版稀缺度評估設定（權重與飽和件數）</summary>
         <div class="px-4 pb-4">
           <p id="scoreWardrobeInfo" class="text-[11px] mb-3" style="color:rgba(244,239,227,0.5);"></p>
           <div id="scoreSettingsPanel" class="space-y-3"></div>
@@ -2668,12 +2667,13 @@
       categories: wSelectedCategories.length ? [...wSelectedCategories] : ['其他'],
       origin: wOrigin.value,
       rating: wRating.value,
-      ...attrStateToFields(wAttr, kindOfCategories(wSelectedCategories)),
+      ...attrStateToFields(wAttr, kindOfCategories(wSelectedCategories), wSelectedCategories),
       price: wPrice.value ? parseFloat(wPrice.value) : null,
       note: wNote.value.trim(),
       addedDate: todayStr(),
     };
     if(!item.name) return;
+    wishApplyExtras(item, wAttr, wSize);   // v5.18：雙面另一面、可收束、實際尺寸
 
     wishlist.push(item);
     saveWishlist(wishlist);
@@ -2687,6 +2687,8 @@
     wRating.value = 0;
     renderStarPicker('wRatingPicker', wRating);
     Object.assign(wAttr, newAttrState());
+    Object.keys(wSize).forEach(k => { delete wSize[k]; });
+    delete attrSecOpen['wAttrPanel'];
     refreshWishAttrPanel();
     wPrice.value = '';
     wNote.value = '';
@@ -2762,6 +2764,7 @@
           <div id="editWishRatingPicker" class="flex items-center"></div>
         </div>
         <div id="editWishAttrPanel"></div>
+        <div id="editWishSizeBox"></div>
         <div class="grid grid-cols-2 gap-3">
           <div>
             <label class="block text-xs opacity-60 mb-1">預估金額</label>
@@ -2782,7 +2785,8 @@
     detailModal.classList.remove('hidden');
     delete attrSecOpen['editWishAttrPanel'];
     chipExpanded.clear();
-    const refreshEditWishAttr = () => renderAttrPanel('editWishAttrPanel', 'editWish', () => editWishCategories, editWishAttr, { noWeather: true, sections: true });
+    const editWishSize = item.size ? { ...item.size } : {};
+    const refreshEditWishAttr = () => { renderAttrPanel('editWishAttrPanel', 'editWish', () => editWishCategories, editWishAttr, { sections: true }); mountWishSize('editWishSizeBox', editWishSize, () => editWishCategories); };
     renderTagPicker('editWishCategoryPicker', editWishCategories, refreshEditWishAttr);
     renderOriginPicker('editWishOriginPicker', editWishOrigin);
     renderStarPicker('editWishRatingPicker', editWishRating);
@@ -2803,11 +2807,12 @@
         categories: editWishCategories.length ? [...editWishCategories] : ['其他'],
         origin: editWishOrigin.value,
         rating: editWishRating.value,
-        ...attrStateToFields(editWishAttr, kindOfCategories(editWishCategories)),
+        ...attrStateToFields(editWishAttr, kindOfCategories(editWishCategories), editWishCategories),
         price: priceVal ? parseFloat(priceVal) : null,
         note,
       };
       delete wishlist[idx].category;
+      wishApplyExtras(wishlist[idx], editWishAttr, editWishSize);   // v5.18
       saveWishlist(wishlist);
       renderWishlist();
       closeDetail();
@@ -2862,9 +2867,9 @@
     const scoreMap = new Map(wishlist.map(w => [w.id, computeWishlistScore(w)]));
     const scoreVal = w => { const r = scoreMap.get(w.id); return r && r.status === 'ok' ? r.total : -1; };
     const sorted = wishlistSortByScore ? [...wishlist].sort((a, b) => scoreVal(b) - scoreVal(a)) : wishlist;
-    document.getElementById('wishlistSortToggle').textContent = wishlistSortByScore ? '✓ 依評分排序' : '依評分排序';
+    document.getElementById('wishlistSortToggle').textContent = wishlistSortByScore ? '✓ 依舊版評分排序' : '依舊版評分排序';
     document.getElementById('wishlistSortNote').textContent = wishlistSortByScore
-      ? '目前依評分高低排列（#為評分名次），▲▼ 暫時隱藏；關閉後會回到你自己排的順序'
+      ? '目前依舊版稀缺度評分高低排列（#為名次），▲▼ 暫時隱藏；關閉後會回到你自己排的順序'
       : '依優先順序排列，#1 最想買；用 ▲▼ 調整，新加入的項目會排在最後';
     document.getElementById('scoreWardrobeInfo').textContent =
       `目前衣櫃 ${ownedItems().length} 件（建議至少 ${SCORE_MIN_WARDROBE} 件，且風格、色系、材質、花式標記完整，分數才有參考價值）。權重是相對比重，數字越大越重視，設為 0 就不計入該項。`;
@@ -2895,7 +2900,7 @@
               ${item.note ? (isUrl(item.note)
                 ? `<a href="${escapeHtml(item.note)}" target="_blank" rel="noopener" class="text-xs underline mt-1 inline-block" style="color:var(--rust);">🔗 查看連結</a>`
                 : `<p class="text-xs opacity-60 mt-1">${escapeHtml(item.note)}</p>`) : ''}
-              ${wishlistScoreHtml(item, scoreMap.get(item.id), wishlistSelectMode)}
+              ${wishlistScoreHtml(item, scoreMap.get(item.id), wishlistSelectMode)}${wishSimSafe(item, wishlistSelectMode)}
             </div>
           </div>
         </div>
@@ -5269,8 +5274,11 @@
   // ---------- 願望清單新增表單的新欄位狀態 ----------
   const wRating = { value: 0 };
   const wAttr = newAttrState();
+  const wSize = {};   // v5.18：願望清單的實際尺寸（選填）
   function refreshWishAttrPanel(){
-    renderAttrPanel('wAttrPanel', 'w', () => wSelectedCategories, wAttr, { noWeather: true });
+    // v5.18：和衣櫃編輯共用同一套欄位與元件（分區摺疊、全部選填）
+    renderAttrPanel('wAttrPanel', 'w', () => wSelectedCategories, wAttr, { sections: true });
+    mountWishSize('wSizeBox', wSize, () => wSelectedCategories);
   }
   renderStarPicker('wRatingPicker', wRating);
   refreshWishAttrPanel();
@@ -5355,7 +5363,7 @@
     return normalizeScoreSettings(null);
   }
   function saveScoreSettings(){
-    dataVersion++;
+    // v5.18：這組設定只用在願望清單（自動穿搭的資格、評分、排序都不讀它），所以不再讓 dataVersion+1、不重建探索池
     localStorage.setItem(SCORE_SETTINGS_KEY, JSON.stringify(scoreSettings));
   }
   let scoreSettings = loadScoreSettings();
@@ -5568,6 +5576,473 @@
     };
   }
 
+  // ---------- v5.18：願望清單的尺寸區與額外欄位（沿用衣櫃編輯的做法）----------
+  function mountWishSize(boxId, sizeState, getCats){
+    const box = document.getElementById(boxId);
+    if(!box) return;
+    const cats = getCats();
+    const g = kindOfCategories(cats) === 'apparel' ? sizeGroupOfSlot(slotOfCategories(cats)) : null;
+    if(!g){ box.innerHTML = ''; return; }
+    const sum = () => { const bits = SIZE_FIELDS[g].filter(([k]) => sizeState[k] > 0).map(([k, l]) => `${l}${sizeState[k]}`); return bits.length ? bits.join('・') : '未填'; };
+    const prev = box.querySelector('details');
+    const wasOpen = !!(prev && prev.open);
+    const inputStyle = 'background:#fff;color:var(--ink);border:1px solid rgba(15,27,45,0.15);';
+    box.innerHTML = `<details class="fsec" data-sec="size"${wasOpen ? ' open' : ''}><summary><span class="fsec-title">尺寸</span><span class="fsec-val">${sum()}</span><span class="fsec-chev">▸</span></summary><div class="fsec-body">
+      <p class="text-[11px] opacity-60 leading-relaxed">選填，平量、公分，可以只填知道的幾項（例如商品頁尺寸表）。只有和衣櫃單品都有同一項數字時才會比較，不會推估。</p>
+      <div class="grid grid-cols-2 gap-2">${SIZE_FIELDS[g].map(([k, l]) => `<label class="block"><span class="block text-xs opacity-60 mb-1">${l} <span class="opacity-60">${SIZE_HINT[k] || ''}</span></span><input type="number" inputmode="decimal" step="0.5" min="0" max="300" data-size="${k}" value="${sizeState[k] > 0 ? sizeState[k] : ''}" placeholder="cm" class="w-full px-3 py-2.5 rounded-lg text-base" style="${inputStyle}"></label>`).join('')}</div></div></details>`;
+    box.querySelectorAll('input[data-size]').forEach(inp => inp.addEventListener('input', ()=>{
+      const v = parseFloat(inp.value);
+      if(v > 0 && v < 300) sizeState[inp.dataset.size] = Math.round(v * 2) / 2; else delete sizeState[inp.dataset.size];
+      box.querySelector('.fsec-val').textContent = sum();
+    }));
+  }
+  // 雙面穿另一面、可收束、尺寸：規則和衣櫃儲存相同（不適用或沒填就不寫欄位）
+  function wishApplyExtras(it, attr, sizeState){
+    const rv = {};
+    if(attr.revColors.length) rv.colors = [...attr.revColors];
+    if(attr.revPatterns.length) rv.patterns = [...attr.revPatterns];
+    if(attr.revMaterials.length) rv.materials = [...attr.revMaterials];
+    if((it.features || []).includes('雙面穿') && Object.keys(rv).length) it.reverse = rv; else delete it.reverse;
+    const cg = silGroupOf(it);
+    if(attr.cinch && attr.cinch[0] === 'yes' && itemKind(it) === 'apparel' && (cg === 'upper' || cg === 'lower')) it.cinchable = true; else delete it.cinchable;
+    const g = itemKind(it) === 'apparel' ? sizeGroupOfSlot(slotOfCategories(categoriesOf(it))) : null;
+    const so = {};
+    if(g) SIZE_FIELDS[g].forEach(([k]) => { if(sizeState[k] > 0) so[k] = sizeState[k]; });
+    if(Object.keys(so).length) it.size = so; else delete it.size;
+    return it;
+  }
+  function wishSimSafe(item, compact){
+    try{ return wishSimHtml(item, compact); }catch(e){ console.error('wishSim', e); return '<p class="text-[11px] mt-1 opacity-50">相似度：計算失敗</p>'; }
+  }
+
+  // ---------- v5.18-beta：願望清單相似度分析（只用在願望清單，不影響自動穿搭的顏色與風格評分）----------
+  // 單品對單品的兩種相似度：
+  //   視覺相似＝穿上身看起來像不像（主副色與花式、寬鬆／輪廓／長度、版型結構、材質質感、設計語言、鞋型份量／帽型／包型）
+  //   用途相似＝能不能拿來做同一件事（部位與服裝類型、層次角色、保暖、關鍵機能、穿著形態、日常／運動）
+  // 只在兩件都有資料的項目上比較；缺的項目不算、權重重新分配，並回報覆蓋程度與信心。
+  // 參數是 v5.18 第一階段研究值（暫定），集中在這裡調整。
+  const WISH_SIM_CFG = {
+    deltaE: 30,          // 色差（Lab ΔE）30 以內線性遞減
+    famFloor: 0.5,       // 同色系家族的保底相似度
+    mainW: 0.7,          // 主色權重（副色 0.3）
+    swap: 0.8,           // 主副互換的打折
+    high: 0.75,          // 「高度相似」門檻
+    low: 0.6,            // 低於這個算「不同」
+    dup: 0.85,           // 「可能已擁有相同單品」門檻（視覺、用途都要達到）
+    minCov: 0.4,         // 覆蓋程度低於這個：暫無法判定
+  };
+  const WS_STYLE_RW = [1, 0.6, 0.35];   // 風格順位權重（和自動穿搭的 STYLE_RANK_W 同值，這裡獨立一份，避免互相牽動）
+  // ---- 顏色：Lab 色差＋色系家族 ----
+  const wsLabCache = {};
+  function wsLab(name){
+    if(name in wsLabCache) return wsLabCache[name];
+    const m = /^#?([0-9a-f]{6})$/i.exec(colorHexOf(name) || '');
+    if(!m) return (wsLabCache[name] = null);
+    const n = parseInt(m[1], 16);
+    const lin = v => { v /= 255; return v > 0.04045 ? Math.pow((v + 0.055) / 1.055, 2.4) : v / 12.92; };
+    const r = lin(n >> 16), g = lin((n >> 8) & 255), b = lin(n & 255);
+    const f = t => t > 0.008856 ? Math.cbrt(t) : 7.787 * t + 16 / 116;
+    const x = f((r * 0.4124 + g * 0.3576 + b * 0.1805) / 0.95047), y = f(r * 0.2126 + g * 0.7152 + b * 0.0722), z = f((r * 0.0193 + g * 0.1192 + b * 0.9505) / 1.08883);
+    return (wsLabCache[name] = [116 * y - 16, 500 * (x - y), 200 * (y - z)]);
+  }
+  function wsSameFamily(a, b){
+    const A = hexToHsl(colorHexOf(a) || ''), B = hexToHsl(colorHexOf(b) || '');
+    if(!A || !B) return false;
+    const neu = h => h.s < 0.15 || h.l < 0.1 || h.l > 0.92;
+    if(neu(A) && neu(B)){ const band = h => h.l < 0.3 ? 0 : h.l < 0.75 ? 1 : 2; return band(A) === band(B); }
+    if(neu(A) || neu(B)) return false;
+    const g = Math.abs(A.h - B.h) % 360;
+    return Math.min(g, 360 - g) <= 25;
+  }
+  function wsColorPair(a, b){
+    if(a === b) return 1;
+    const A = wsLab(a), B = wsLab(b);
+    let v = 0;
+    if(A && B) v = Math.max(0, 1 - Math.hypot(A[0] - B[0], A[1] - B[1], A[2] - B[2]) / WISH_SIM_CFG.deltaE);
+    return wsSameFamily(a, b) ? Math.max(v, WISH_SIM_CFG.famFloor) : v;
+  }
+  function wsSubSim(A, B){
+    if(!A.length && !B.length) return 1;
+    if(!A.length || !B.length) return 0.5;
+    const one = (X, Y) => X.reduce((s, c) => s + Math.max(...Y.map(y => wsColorPair(c, y))), 0) / X.length;
+    return (one(A, B) + one(B, A)) / 2;
+  }
+  // 主副色分級：主色 0.7＋副色 0.3；主副互換打 0.8 折；只有副色相同時最多 0.3＋，不會被判成高度相似
+  function wsColorSim(a, b){
+    const ca = (a.colors || []).filter(c => c !== '多色/花紋'), cb = (b.colors || []).filter(c => c !== '多色/花紋');
+    if(!ca.length || !cb.length) return null;
+    const W = WISH_SIM_CFG.mainW;
+    const direct = W * wsColorPair(ca[0], cb[0]) + (1 - W) * wsSubSim(ca.slice(1), cb.slice(1));
+    let swap = 0;
+    if(ca.length > 1 && cb.length > 1) swap = WISH_SIM_CFG.swap * (wsColorPair(ca[0], cb[1]) + wsColorPair(ca[1], cb[0])) / 2;
+    return { v: Math.max(direct, swap), swapped: swap > direct && swap >= 0.5, exact: ca[0] === cb[0] && ca.slice(1).sort().join() === cb.slice(1).sort().join() };
+  }
+  const WS_PLAIN = ['素色', '刺繡/Logo'];
+  function wsPatternSim(a, b){
+    if(!(a.patterns || []).length || !(b.patterns || []).length) return null;
+    const pa = a.patterns.filter(p => !WS_PLAIN.includes(p)), pb = b.patterns.filter(p => !WS_PLAIN.includes(p));
+    if(!pa.length && !pb.length) return 1;
+    if(!pa.length || !pb.length) return 0.2;
+    return pa.some(p => pb.includes(p)) ? 1 : 0.4;
+  }
+  // ---- 部位：依實際部位與用途（跑步用品、內著這類用途類別不當部位）----
+  const WS_LOWER_OUTLINES = ['直筒', '微錐', '錐形', '繭型', 'A字'];
+  const WS_UPPER_OUTLINES = ['H型', 'A型', 'O型', 'X型', 'T型'];
+  function wishPartOf(it){
+    const kind = itemKind(it);
+    if(kind !== 'apparel') return { part: kind, inferred: false };
+    const s = slotOf(it);
+    if(['outer', 'top', 'bottom', 'hat', 'socks', 'accessory'].includes(s)) return { part: s, inferred: false };
+    if(s === 'base') return { part: 'top', inferred: false };   // 內著＝上身（層次角色再區分）
+    // 運動用品（沒指定部位）／其他：從服裝類型、下身類型、輪廓、品名推斷，只在比較時用，不寫回資料
+    if(listOf(it.garmentType).length) return { part: listOf(it.garmentType).includes('外套') ? 'outer' : 'top', inferred: true };
+    if(it.bottomType || WS_LOWER_OUTLINES.includes(it.outline)) return { part: 'bottom', inferred: true };
+    if(WS_UPPER_OUTLINES.includes(it.outline)) return { part: 'top', inferred: true };
+    const n = (it.name || '').toLowerCase();
+    if(/短褲|長褲|褲|shorts|pants|tights|leggings/.test(n)) return { part: 'bottom', inferred: true };
+    if(/帽|cap|hat|visor|beanie/.test(n)) return { part: 'hat', inferred: true };
+    if(/襪|sock/.test(n)) return { part: 'socks', inferred: true };
+    if(/外套|jacket|parka|anorak|windbreaker|vest|背心外套/.test(n)) return { part: 'outer', inferred: true };
+    if(/tee|t-shirt|shirt|上衣|背心|tank|singlet|l\/s|s\/s|長袖|短袖|hood|top|polo/.test(n)) return { part: 'top', inferred: true };
+    return { part: null, inferred: true };
+  }
+  // 日常／專業運動：只在運動時穿（outfitOk=false）＝運動專用；有跑步用品類別但可搭配＝兩用
+  function wsUsage(it){
+    if(it.outfitOk === false) return 'sport';
+    if(categoriesOf(it).includes('跑步用品')) return 'dual';
+    return 'daily';
+  }
+  // 袖長類別（上身）與褲長類別（下身）：從服裝類型、品名、類別推斷，只在比較時用
+  function wsSleeve(it){
+    const n = (it.name || '').toLowerCase();
+    if(listOf(it.garmentType).includes('背心') || /背心|vest|tank|singlet|無袖|sleeveless/.test(n)) return '無袖';
+    if(/短袖|s\/s|short sleeve/.test(n)) return '短袖';
+    if(/長袖|l\/s|long sleeve/.test(n)) return '長袖';
+    const c = categoriesOf(it);
+    if(c.includes('短袖Tee')) return '短袖';
+    if(c.includes('長袖Tee') || c.includes('外套')) return '長袖';
+    return null;
+  }
+  const WS_SLEEVE_SIM = { '短袖|無袖': 0.4, '短袖|長袖': 0.2, '長袖|無袖': 0 };
+  function wsSleeveSim(a, b){ const x = wsSleeve(a), y = wsSleeve(b); if(!x || !y) return null; return x === y ? 1 : WS_SLEEVE_SIM[[x, y].sort().join('|')] ?? 0; }
+  function wsBottomLen(it){
+    const c = categoriesOf(it);
+    if(c.includes('短褲')) return '短';
+    if(c.includes('長褲')) return '長';
+    const L = sizeOf(it, 'len');
+    if(L !== null) return L < 70 ? '短' : L >= 85 ? '長' : null;
+    const n = (it.name || '').toLowerCase();
+    if(/短褲|shorts|[0-9]\s*吋|[0-9]\s*(”|")/.test(n)) return '短';
+    if(/長褲|pants|trousers|jogger/.test(n)) return '長';
+    return null;
+  }
+  function wsBottomLenSim(a, b){ const x = wsBottomLen(a), y = wsBottomLen(b); return x && y ? (x === y ? 1 : 0) : null; }
+  const WS_FIT_ORD = { '合身': 0, '標準': 1, '寬鬆': 2, 'Oversized': 3 };
+  const WS_LOW_LINE = { '直筒|微錐': 0.6, '微錐|錐形': 0.6, '直筒|錐形': 0.25, '微錐|繭型': 0.4, '繭型|錐形': 0.35, 'A字|直筒': 0.4, '直筒|繭型': 0.3 };
+  const WS_UP_LINE = { 'H型|O型': 0.4, 'A型|H型': 0.4, 'H型|T型': 0.4, 'A型|O型': 0.3 };
+  function wsOutlineSim(a, b){
+    if(!a || !b) return null;
+    if(a === b) return 1;
+    if(a === '無明顯輪廓' || b === '無明顯輪廓') return 0.5;
+    const k = [a, b].sort().join('|');
+    return WS_LOW_LINE[k] ?? WS_UP_LINE[k] ?? 0.15;
+  }
+  const wsFeat = it => (it.features || []).filter(f => !['百搭', '雙面穿'].includes(f));   // 百搭＝功能屬性、雙面＝穿著形態，不當設計語言
+  const WS_KEY_FUNCS = ['防水', '防潑水', '防風', '保暖發熱', '抗UV', '透氣', '排汗速乾'];
+  // v5.18-beta 修正：機能空白一律當「未知」（不當作沒有機能），也不再看保暖度有沒有填；兩件都有填機能才比較
+  const wsFuncKnown = it => Array.isArray(it.functions) && it.functions.length > 0;
+  // 機能集合相似度：相同＝1；防水 vs 防潑水＝部分相似 0.5（算同一組，不重複計入聯集）
+  function wsFuncSim(fa, fb){
+    const A = new Set(fa), B = new Set(fb);
+    let match = 0, unionN = new Set([...A, ...B]).size;
+    A.forEach(x => { if(B.has(x)) match += 1; });
+    const half = (x, y) => A.has(x) && !B.has(x) && B.has(y) && !A.has(y);
+    if(half('防水', '防潑水') || half('防潑水', '防水')){ match += 0.5; unionN -= 1; }
+    return unionN ? match / unionN : 1;
+  }
+  // 回傳 { comps: [{ key, label, w, v, note }], ... }；v=null 代表無法比較
+  function wishPairSim(a, b){
+    const kind = itemKind(a);
+    const vis = [], use = [];
+    const add = (arr, key, label, w, v, note) => arr.push({ key, label, w, v: v == null || !isFinite(v) ? null : Math.max(0, Math.min(1, v)), note: note || '' });
+    const col = wsColorSim(a, b), pat = wsPatternSim(a, b);
+    const colV = col ? col.v * (pat == null ? 1 : 0.75 + 0.25 * pat) : null;
+    const cn = it => (it.colors || []).join('／') || '未填';
+    add(vis, 'color', '主副色與花式', kind === 'shoes' ? 0.45 : kind === 'apparel' ? 0.35 : 0.4, colV, `${cn(a)} vs ${cn(b)}${col && col.swapped ? '（主副互換）' : ''}${pat != null && pat < 1 ? '，花式不同' : ''}`);
+    if(kind !== 'jewelry') add(vis, 'style', '風格（依順位）', 0.1, wsStyleSim(a, b), `${rankedStyles(a).map(x => x.s).join('＞') || '未填'} vs ${rankedStyles(b).map(x => x.s).join('＞') || '未填'}`);
+    const mats = (x) => (x.materials || []).filter(m => m !== '其他');
+    const ma = mats(a), mb = mats(b);
+    let matV = ma.length && mb.length ? (ma[0] === mb[0] ? 1 : sharesAny(ma, mb) ? 0.7 : 0.2) : null;
+    const fa = listOf(a.finish), fb = listOf(b.finish);
+    if(matV != null && fa.length && fb.length) matV = 0.7 * matV + 0.3 * (sharesAny(fa, fb) ? 1 : 0.3);
+    const fta = wsFeat(a), ftb = wsFeat(b);
+    const featV = fta.length && ftb.length ? fta.filter(x => ftb.includes(x)).length / new Set([...fta, ...ftb]).size : null;
+    const pa = wishPartOf(a).part;
+    if(kind === 'apparel' && (pa === 'top' || pa === 'outer' || pa === 'bottom')){
+      const lower = pa === 'bottom';
+      // 寬度：兩件都有實際尺寸就只看尺寸，否則看寬鬆程度（同一個差異不重複計分）
+      const fitSim = (a.fit in WS_FIT_ORD && b.fit in WS_FIT_ORD) ? [1, 0.6, 0.25, 0][Math.abs(WS_FIT_ORD[a.fit] - WS_FIT_ORD[b.fit])] : null;
+      if(lower){
+        // v5.18-beta 修正：下身照自動穿搭的原則，把「量感」「輪廓」「褲口寬」分開看；褲口寬不再拿來代表整體量感。
+        // 輪廓（褲管線條）本來就有自己的權重 0.15，保持不變；只把原本寬度的 0.15 拆成量感 0.1＋褲口 0.05。
+        // 量感：兩件都有大腿寬就以尺寸為主（寬鬆程度兩件都有時當輔助，占 1/4）；沒有尺寸才用寬鬆程度
+        const ta = sizeOf(a, 'thigh'), tb = sizeOf(b, 'thigh');
+        if(ta !== null && tb !== null){
+          const tv = Math.max(0, 1 - Math.abs(ta - tb) / 6);
+          add(vis, 'volume', '臀腿量感（大腿寬）', 0.1, fitSim != null ? 0.75 * tv + 0.25 * fitSim : tv, `${ta} vs ${tb} cm${fitSim != null ? `；${a.fit} vs ${b.fit}` : ''}`);
+        }else add(vis, 'volume', '量感（寬鬆程度）', 0.1, fitSim, `${a.fit || '未填'} vs ${b.fit || '未填'}`);
+        const oa = sizeOf(a, 'legOpen'), ob = sizeOf(b, 'legOpen');
+        add(vis, 'legOpen', '褲口寬（實際尺寸）', 0.05, oa !== null && ob !== null ? Math.max(0, 1 - Math.abs(oa - ob) / 6) : null, oa !== null && ob !== null ? `${oa} vs ${ob} cm` : '');
+      }else{
+        const sa = sizeOf(a, 'chest'), sb = sizeOf(b, 'chest');
+        if(sa !== null && sb !== null) add(vis, 'width', '胸寬（實際尺寸）', 0.15, 1 - Math.abs(sa - sb) / 8, `${sa} vs ${sb} cm`);
+        else if(fitSim != null) add(vis, 'width', '寬鬆程度', 0.15, fitSim, `${a.fit} vs ${b.fit}`);
+        else add(vis, 'width', '寬鬆程度／尺寸', 0.15, null);
+      }
+      if(lower) add(vis, 'blen', '長褲／短褲', 0.2, wsBottomLenSim(a, b), `${wsBottomLen(a) || '未知'} vs ${wsBottomLen(b) || '未知'}`);
+      else add(vis, 'sleeve', '袖長', 0.15, wsSleeveSim(a, b), `${wsSleeve(a) || '未知'} vs ${wsSleeve(b) || '未知'}`);
+      add(vis, 'line', lower ? '褲管線條' : '輪廓', 0.15, wsOutlineSim(a.outline, b.outline), `${a.outline || '未填'} vs ${b.outline || '未填'}`);
+      const la = sizeOf(a, 'len'), lb = sizeOf(b, 'len');
+      if(la !== null && lb !== null) add(vis, 'len', lower ? '褲長（實際尺寸）' : '衣長（實際尺寸）', 0.1, 1 - Math.abs(la - lb) / 10, `${la} vs ${lb} cm`);
+      else if(a.garmentLen && b.garmentLen){ const L = ['短版', '一般', '長版']; add(vis, 'len', '衣長', 0.1, [1, 0.5, 0][Math.abs(L.indexOf(a.garmentLen) - L.indexOf(b.garmentLen))] ?? 0.5, `${a.garmentLen} vs ${b.garmentLen}`); }
+      else add(vis, 'len', '衣長／褲長', 0.1, null);
+      // 版型結構：上身看服裝類型＋肩線＋下擺＋比例；褲子看下身類型
+      if(lower) add(vis, 'struct', '下身類型', 0.1, a.bottomType && b.bottomType ? (a.bottomType === b.bottomType ? 1 : 0.4) : null, `${a.bottomType || '未設定'} vs ${b.bottomType || '未設定'}`);
+      else {
+        const parts = [];
+        const ga = listOf(a.garmentType), gb = listOf(b.garmentType);
+        if(ga.length && gb.length) parts.push(ga[0] === gb[0] ? 1 : sharesAny(ga, gb) ? 0.7 : 0.3);
+        ['shoulderType', 'hemShape', 'proportion'].forEach(k => { if(a[k] && b[k]) parts.push(a[k] === b[k] ? 1 : 0.4); });
+        add(vis, 'struct', '版型結構（類型／肩線／下擺）', 0.1, parts.length ? avgOf(parts) : null, `${ga[0] || '未填'} vs ${gb[0] || '未填'}`);
+      }
+      add(vis, 'mat', '材質與質感', 0.1, matV, `${ma.join('、') || '未填'} vs ${mb.join('、') || '未填'}`);
+      add(vis, 'feat', '設計語言', 0.05, featV, `${fta.join('、') || '—'} vs ${ftb.join('、') || '—'}`);
+    }else if(kind === 'shoes'){
+      const ta = a.types || [], tb = b.types || [];
+      add(vis, 'type', '鞋款', 0.25, ta.length && tb.length ? (ta[0] === tb[0] ? 1 : sharesAny(ta, tb) ? 0.6 : 0.2) : null, `${ta[0] || '未填'} vs ${tb[0] || '未填'}`);
+      const VO = ['精簡', '適中', '厚重'];
+      add(vis, 'vol', '鞋型份量', 0.15, a.shoeVolume && b.shoeVolume ? [1, 0.5, 0][Math.abs(VO.indexOf(a.shoeVolume) - VO.indexOf(b.shoeVolume))] : null, `${a.shoeVolume || '未填'} vs ${b.shoeVolume || '未填'}`);
+      add(vis, 'mat', '材質', 0.1, matV, `${ma.join('、') || '未填'} vs ${mb.join('、') || '未填'}`);
+      add(vis, 'feat', '設計語言', 0.05, featV);
+    }else{
+      // 包包、飾品、帽子、襪子、配件：類型（包款／帽型…）＋材質
+      const ta = a.types || [], tb = b.types || [];
+      add(vis, 'type', kind === 'bag' ? '包款' : pa === 'hat' ? '帽型' : '類型', 0.35, ta.length && tb.length ? (ta[0] === tb[0] ? 1 : sharesAny(ta, tb) ? 0.6 : 0.2) : null, `${ta[0] || '未填'} vs ${tb[0] || '未填'}`);
+      add(vis, 'mat', '材質', 0.2, matV, `${ma.join('、') || '未填'} vs ${mb.join('、') || '未填'}`);
+      add(vis, 'feat', '設計語言', 0.05, featV);
+    }
+    // ---- 用途 ----
+    const ua = wsUsage(a), ub = wsUsage(b);
+    const usageV = ua === ub ? 1 : (ua === 'dual' || ub === 'dual') ? 0.7 : 0.3;
+    const UL = { daily: '日常', dual: '日常／運動兩用', sport: '專業運動' };
+    if(kind === 'apparel'){
+      const ga = listOf(a.garmentType)[0] || a.bottomType, gb = listOf(b.garmentType)[0] || b.bottomType;
+      add(use, 'type', '服裝類型', 0.2, ga && gb ? (ga === gb ? 1 : 0.5) : (pa === 'hat' ? ((a.types || [])[0] && (b.types || [])[0] ? ((a.types[0] === b.types[0]) ? 1 : 0.4) : null) : null), `${ga || (a.types || [])[0] || '未填'} vs ${gb || (b.types || [])[0] || '未填'}`);
+      if(pa === 'bottom') add(use, 'blen', '長褲／短褲', 0.2, wsBottomLenSim(a, b), `${wsBottomLen(a) || '未知'} vs ${wsBottomLen(b) || '未知'}`);
+      if(pa === 'top' || pa === 'outer') add(use, 'sleeve', '袖長', 0.15, wsSleeveSim(a, b), `${wsSleeve(a) || '未知'} vs ${wsSleeve(b) || '未知'}`);
+      if(pa === 'top' || pa === 'outer'){
+        const la = layersOf(a), lb = layersOf(b);
+        add(use, 'role', '層次角色', 0.2, la.length && lb.length ? (la[0] === lb[0] ? 1 : sharesAny(la, lb) ? 0.6 : 0) : null, `${la.map(l => LAYER_LABELS[l]).join('、') || '—'} vs ${lb.map(l => LAYER_LABELS[l]).join('、') || '—'}`);
+      }
+      add(use, 'warmth', '保暖程度', 0.25, a.warmth && b.warmth ? 1 - Math.abs(a.warmth - b.warmth) / 3 : null, `${a.warmth || '未填'} vs ${b.warmth || '未填'}`);
+      if(wsFuncKnown(a) && wsFuncKnown(b)){
+        add(use, 'func', '關鍵機能', 0.2, wsFuncSim(a.functions.filter(f => WS_KEY_FUNCS.includes(f)), b.functions.filter(f => WS_KEY_FUNCS.includes(f))), `${a.functions.join('、')} vs ${b.functions.join('、')}`);
+      }else add(use, 'func', '關鍵機能', 0.2, null, `${(a.functions || []).join('、') || '未填'} vs ${(b.functions || []).join('、') || '未填'}`);
+      // 穿著形態：可收束、雙面；一件有多種穿法仍只算一件（只比較「提供的形態」是否相同）
+      const forms = it => [it.cinchable ? '可收束' : null, (it.features || []).includes('雙面穿') ? '雙面' : null].filter(Boolean);
+      const fA = forms(a), fB = forms(b);
+      const known = it => !!(it.outline || it.fit || it.cinchable || (it.features || []).length);
+      add(use, 'forms', '穿著形態', 0.05, (fA.length || fB.length) && known(a) && known(b) ? (fA.length && fB.length ? fA.filter(x => fB.includes(x)).length / new Set([...fA, ...fB]).size : 0) : null, `${fA.join('、') || '無'} vs ${fB.join('、') || '無'}`);
+      add(use, 'usage', '日常／運動', 0.1, usageV, `${UL[ua]} vs ${UL[ub]}`);
+    }else{
+      const ta = a.types || [], tb = b.types || [];
+      add(use, 'type', kind === 'shoes' ? '鞋款用途' : kind === 'bag' ? '包款用途' : '類型', 0.5, ta.length && tb.length ? (ta[0] === tb[0] ? 1 : sharesAny(ta, tb) ? 0.6 : 0.2) : null, `${ta[0] || '未填'} vs ${tb[0] || '未填'}`);
+      if(kind !== 'jewelry'){
+        const ok = wsFuncKnown(a) && wsFuncKnown(b);   // 空白＝未知（鞋款機能多半沒填，列為已知限制）
+        add(use, 'func', '機能', 0.25, ok ? wsFuncSim(a.functions, b.functions) : null, `${(a.functions || []).join('、') || '未填'} vs ${(b.functions || []).join('、') || '未填'}`);
+        add(use, 'usage', '日常／運動', 0.25, usageV, `${UL[ua]} vs ${UL[ub]}`);
+      }
+    }
+    const agg = arr => {
+      const tot = arr.reduce((s, c) => s + c.w, 0);
+      const av = arr.filter(c => c.v != null);
+      const ws = av.reduce((s, c) => s + c.w, 0);
+      return { v: ws ? av.reduce((s, c) => s + c.w * c.v, 0) / ws : null, cov: tot ? ws / tot : 0 };
+    };
+    const V = agg(vis), U = agg(use);
+    if(V.cov < WISH_SIM_CFG.minCov) V.v = null;
+    if(U.cov < WISH_SIM_CFG.minCov) U.v = null;
+    return { vis: V.v, visCov: V.cov, use: U.v, useCov: U.cov, visComps: vis, useComps: use, color: col };
+  }
+  // 風格相似：rankedStyles（已排除百搭、內著）＋順位權重 1／0.6／0.35 的餘弦相似
+  function wsStyleSim(a, b){
+    const A = rankedStyles(a), B = rankedStyles(b);
+    if(!A.length || !B.length) return null;
+    const va = {}, vb = {};
+    A.forEach(x => { va[x.s] = WS_STYLE_RW[x.i] || 0.3; });
+    B.forEach(x => { vb[x.s] = WS_STYLE_RW[x.i] || 0.3; });
+    let dot = 0; Object.keys(va).forEach(k => { if(vb[k]) dot += va[k] * vb[k]; });
+    const n = v => Math.sqrt(Object.values(v).reduce((s, x) => s + x * x, 0));
+    return dot / (n(va) * n(vb));
+  }
+  const wsBrand = it => (it.brand || ((it.name || '').includes(' - ') ? it.name.split(' - ')[0] : '')).replace(/[®™©\s]/g, '').toLowerCase();
+  // 同品牌提示的身分檢查：兩邊都有資料而且不同＝衝突（不是同款）；任一邊沒資料＝未知（保留提示、降信心）
+  // 檢查：類型、袖長／長短褲、主色、輪廓、花式、材質、用途（用途覆蓋 ≥ 0.5 才算資料足夠，才要求 ≥ 0.75）
+  function wsIdentityCheck(a, b, s){
+    const conflict = [], unknown = [];
+    const kind = itemKind(a), part = wishPartOf(a).part;
+    const tA = kind === 'apparel' ? (part === 'bottom' ? (a.bottomType || listOf(a.garmentType)[0]) : listOf(a.garmentType)[0]) || (part === 'hat' ? (a.types || [])[0] : null) : (a.types || [])[0];
+    const tB = kind === 'apparel' ? (part === 'bottom' ? (b.bottomType || listOf(b.garmentType)[0]) : listOf(b.garmentType)[0]) || (part === 'hat' ? (b.types || [])[0] : null) : (b.types || [])[0];
+    if(tA && tB){ if(tA !== tB) conflict.push('類型'); } else unknown.push('類型');
+    if(kind === 'apparel' && (part === 'top' || part === 'outer')){ const x = wsSleeve(a), y = wsSleeve(b); if(x && y){ if(x !== y) conflict.push('袖長'); } else unknown.push('袖長'); }
+    if(kind === 'apparel' && part === 'bottom'){ const x = wsBottomLen(a), y = wsBottomLen(b); if(x && y){ if(x !== y) conflict.push('長短褲'); } else unknown.push('長短褲'); }
+    const ca = (a.colors || [])[0], cb = (b.colors || [])[0];
+    if(ca && cb && wsColorPair(ca, cb) < 0.9) conflict.push('主色');
+    // 輪廓（上身輪廓／褲管線條）：兩邊都有填而且不同＝不同商品（例：繭型 vs 直筒）
+    if(kind === 'apparel' && ['top', 'outer', 'bottom'].includes(part)){ if(a.outline && b.outline){ if(a.outline !== b.outline) conflict.push('輪廓'); } else unknown.push('輪廓'); }
+    const pa = a.patterns || [], pb = b.patterns || [];
+    if(pa.length && pb.length){ if(!sharesAny(pa, pb)) conflict.push('花式'); } else unknown.push('花式');
+    const ma = a.materials || [], mb = b.materials || [];
+    if(ma.length && mb.length){ if(!sharesAny(ma, mb)) conflict.push('材質'); } else unknown.push('材質');
+    if(s.use != null && s.useCov >= 0.5){ if(s.use < WISH_SIM_CFG.high) conflict.push('用途'); } else unknown.push('用途');
+    return { conflict: conflict.length ? conflict : null, unknown };
+  }
+  // 願望清單單品的關鍵欄位：缺了就降信心
+  function wishKeyFields(it){
+    const kind = itemKind(it);
+    const part = wishPartOf(it).part;
+    const miss = [], have = [];
+    const chk = (ok, label) => (ok ? have : miss).push(label);
+    chk((it.colors || []).length, '顏色');
+    if(kind === 'apparel'){
+      chk((it.patterns || []).length, '花式');
+      chk((it.materials || []).length, '材質');
+      if(['top', 'outer', 'bottom'].includes(part)){
+        chk(it.fit || it.outline, '寬鬆程度／輪廓');
+        chk(it.size && Object.keys(it.size).length, '實際尺寸');
+        chk(part === 'bottom' ? it.bottomType : listOf(it.garmentType).length, part === 'bottom' ? '下身類型' : '服裝類型');
+        chk(it.warmth, '保暖度');
+      }
+      if(part === 'hat') chk((it.types || []).length, '帽型');
+    }else if(kind !== 'jewelry'){
+      chk((it.types || []).length, kind === 'shoes' ? '鞋款類型' : '包款');
+      if(kind === 'shoes') chk(it.shoeVolume, '鞋型份量');
+      chk((it.materials || []).length, '材質');
+    }else chk((it.types || []).length, '飾品類型');
+    return { miss, have, part };
+  }
+  // 主函式：對衣櫃中「同種類、同部位」的單品逐一比較
+  function wishSimilarity(item){
+    const kind = itemKind(item);
+    const pi = wishPartOf(item);
+    const key = wishKeyFields(item);
+    const res = { kind, part: pi.part, partInferred: pi.inferred, miss: key.miss, have: key.have };
+    if(!pi.part){ res.status = 'noPart'; return res; }
+    if(!(item.colors || []).length){ res.status = 'noColor'; return res; }
+    const pool = ownedItems().filter(w => itemKind(w) === kind && w.id !== item.id && wishPartOf(w).part === pi.part);
+    res.poolCount = pool.length;
+    if(!pool.length){ res.status = 'empty'; return res; }
+    const rows = pool.map(w => ({ w, s: wishPairSim(item, w) }));
+    const by = f => rows.filter(r => f(r) != null).sort((x, y) => f(y) - f(x))[0] || null;
+    const bestVis = by(r => r.s.vis), bestUse = by(r => r.s.use);
+    const bestBoth = by(r => (r.s.vis != null && r.s.use != null) ? Math.min(r.s.vis, r.s.use) : null);
+    res.bestVis = bestVis; res.bestUse = bestUse; res.bestBoth = bestBoth;
+    res.sameNearest = !!(bestVis && bestUse && bestVis.w.id === bestUse.w.id);
+    const C = WISH_SIM_CFG;
+    const V = bestVis ? bestVis.s.vis : null, U = bestUse ? bestUse.s.use : null, B = bestBoth ? Math.min(bestBoth.s.vis, bestBoth.s.use) : null;
+    // 信心：看最接近那件實際比到的覆蓋程度，以及願望清單本身缺的關鍵欄位
+    const ref = bestBoth || bestVis || bestUse;
+    const cov = ref ? (ref.s.visCov + ref.s.useCov) / 2 : 0;
+    res.coverage = cov;
+    res.confidence = cov >= 0.7 && key.miss.length <= 2 ? 'high' : cov >= 0.45 ? 'medium' : 'low';
+    // 四種情況（只描述關係，不是購買建議）
+    if(V == null && U == null){ res.status = 'unknown'; return res; }
+    res.status = 'ok';
+    // 信心低：只列最接近的單品與已比到的項目，不判定四種情況（不因缺資料而高估獨特性，也不直接判定重複）
+    if(res.confidence === 'low') res.quad = null; else {
+    if(B != null && B >= C.high) res.quad = 1;
+    else if(V != null && V >= C.high && U != null && U >= C.high) res.quad = 5;   // 視覺像 A、用途像 B（不同件）
+    else if(V != null && V >= C.high && U == null) res.quad = 6;   // 用途資料不足：缺資料≠用途不同
+    else if(U != null && U >= C.high && V == null) res.quad = 7;
+    else if(V != null && V >= C.high && bestVis.s.use != null && bestVis.s.use < C.high) res.quad = 2;
+    else if(U != null && U >= C.high && bestUse.s.vis != null && bestUse.s.vis < C.high) res.quad = 3;
+    else if(V != null && U != null && V < C.low && U < C.low) res.quad = 4;
+    else res.quad = 0;   // 部分相似
+    }
+    // 可能已擁有相同單品：視覺、用途都很高（資料足夠）；或同品牌＋已比到的視覺很高（願望清單資料較少時）
+    // v5.18-beta 修正：兩種提示都只是「請自己確認」，不會自動合併、刪除或修改任何單品
+    //  (1) 同品牌：品牌相同＋外觀接近，且身分屬性沒有衝突（兩邊都有資料時才比；缺資料不算衝突，但降為信心低）
+    //  (2) 幾乎一樣：不分品牌，視覺、用途都 ≥ 0.85、配色 ≥ 0.85、整體信心不低
+    const wb = wsBrand(item);
+    if(wb){
+      const cands = rows.filter(r => wsBrand(r.w) === wb && r.s.vis != null && r.s.vis >= 0.7 && r.s.color && r.s.color.v >= 0.8).map(r => {
+        const chk = wsIdentityCheck(item, r.w, r.s);
+        return { r, ...chk };
+      }).filter(x => !x.conflict).sort((x, y) => y.r.s.vis - x.r.s.vis);
+      if(cands.length){ const c = cands[0]; res.dup = { w: c.r.w, brand: true, full: false, lowInfo: c.unknown.length > 0, unknown: c.unknown }; }
+    }
+    // 「幾乎一樣」也要先過身分檢查：類型、袖長、主色、輪廓、花式、材質有任一項明確不同，就不提示（高相似≠同款）
+    if(!res.dup && bestBoth && bestBoth.s.vis >= C.dup && bestBoth.s.use >= C.dup && res.confidence !== 'low' && bestBoth.s.color && bestBoth.s.color.v >= 0.85 && !wsIdentityCheck(item, bestBoth.w, bestBoth.s).conflict){
+      res.dup = { w: bestBoth.w, brand: false, full: true, lowInfo: false, unknown: [] };
+    }
+    // 完全同配色只當提示，不單獨判定重複
+    res.sameCombo = rows.filter(r => r.s.color && r.s.color.exact).map(r => r.w);
+    return res;
+  }
+  // 主要相似點／差異點
+  function wishSimPoints(s){
+    const seen = new Set();   // 同一個欄位（如袖長）同時出現在視覺與用途時只列一次
+    const comps = [...s.visComps.map(c => ({ ...c, side: '視覺' })), ...s.useComps.map(c => ({ ...c, side: '用途' }))]
+      .filter(c => c.v != null).sort((a, b) => b.w - a.w).filter(c => { if(seen.has(c.label)) return false; seen.add(c.label); return true; });
+    return {
+      same: comps.filter(c => c.v >= 0.85).sort((a, b) => b.w - a.w).slice(0, 4),
+      diff: comps.filter(c => c.v <= 0.45).sort((a, b) => b.w - a.w).slice(0, 4),
+    };
+  }
+  const WISH_QUAD_TEXT = {
+    1: '視覺與用途都很接近', 2: '看起來相似，但用途不同', 3: '用途相同，但提供不同造型', 4: '視覺與用途都和現有單品不同', 5: '外觀像一件、用途像另一件（各自接近不同單品）', 6: '外觀相似（用途資料不足，尚無法比較用途）', 7: '用途相似（外觀資料不足，尚無法比較外觀）', 0: '部分相似',
+  };
+  const WISH_CONF_TEXT = { high: '信心高', medium: '信心中', low: '信心低' };
+  function wishSimHtml(item, compact){
+    const r = wishSimilarity(item);
+    const pct = v => v == null ? '—' : Math.round(v * 100);
+    const missTxt = r.miss && r.miss.length ? `缺少：${r.miss.join('、')}` : '';
+    if(r.status !== 'ok'){
+      const why = r.status === 'noPart' ? '看不出這件是哪個部位（請補「服裝類型」或「下身類型」）'
+        : r.status === 'noColor' ? '還沒填顏色' : r.status === 'empty' ? '衣櫃沒有同部位的單品可比較' : '可比較的資料不足';
+      return `<p class="text-[11px] mt-1.5 opacity-60">相似度：暫無法判定（${why}）${missTxt && !compact ? '；' + escapeHtml(missTxt) : ''}</p>`;
+    }
+    const near = r.bestBoth || r.bestVis || r.bestUse;
+    const confColor = r.confidence === 'high' ? 'var(--sage)' : r.confidence === 'medium' ? '#8a6d10' : 'var(--rust)';
+    let html = `<div class="mt-2 rounded-lg px-2.5 py-2" style="background:rgba(15,27,45,0.04);">`;
+    const quadTxt = r.quad == null ? '資料不足，暫無法判定關係（只列出目前比得到的最接近單品）' : WISH_QUAD_TEXT[r.quad];
+    html += `<p class="text-[11px]"><span class="opacity-60">相似度：</span>${escapeHtml(quadTxt)}<span class="ml-1" style="color:${confColor};">・${WISH_CONF_TEXT[r.confidence]}</span></p>`;
+    html += `<p class="text-[11px] mt-0.5 leading-relaxed"><span class="opacity-60">最接近：</span>${escapeHtml(near.w.name)}（視覺 ${pct(near.s.vis)}／用途 ${pct(near.s.use)}）</p>`;
+    if(r.dup){
+      const tail = '只是提示，請自己確認；不會自動合併、刪除或標成已購買。';
+      html += r.dup.brand
+        ? `<p class="text-[11px] mt-1" style="color:var(--rust);">⚠ 可能是同款：${escapeHtml(r.dup.w.name)}（${r.dup.unknown.includes('類型') ? '同品牌、外觀相近' : '同品牌、類型與外觀相近'}）。也可能是同系列的不同商品，${tail}${r.dup.lowInfo ? `<span class="opacity-80">（${escapeHtml(r.dup.unknown.join('、'))}資料不足，信心低）</span>` : ''}</p>`
+        : `<p class="text-[11px] mt-1" style="color:var(--rust);">⚠ 和 ${escapeHtml(r.dup.w.name)} 幾乎一樣，可能重複（外觀與用途都很接近）。${tail}</p>`;
+    }
+    if(compact) return html + '</div>';
+    const rowsHtml = [];
+    if(!r.sameNearest && r.bestVis && r.bestUse){
+      rowsHtml.push(`<p class="text-[10px] opacity-70">視覺最接近：${escapeHtml(r.bestVis.w.name)}（${pct(r.bestVis.s.vis)}）；用途最接近：${escapeHtml(r.bestUse.w.name)}（${pct(r.bestUse.s.use)}）——兩者不是同一件</p>`);
+    }else if(r.sameNearest){
+      rowsHtml.push(`<p class="text-[10px] opacity-70">視覺與用途最接近的是同一件</p>`);
+    }
+    const pts = wishSimPoints(near.s);
+    if(pts.same.length) rowsHtml.push(`<p class="text-[10px]"><span class="opacity-60">相似點：</span>${pts.same.map(c => escapeHtml(`${c.label}${c.note ? `（${c.note}）` : ''}`)).join('；')}</p>`);
+    if(pts.diff.length) rowsHtml.push(`<p class="text-[10px]"><span class="opacity-60">差異點：</span>${pts.diff.map(c => escapeHtml(`${c.label}${c.note ? `（${c.note}）` : ''}`)).join('；')}</p>`);
+    const used = c => c.filter(x => x.v != null).map(x => x.label);
+    rowsHtml.push(`<p class="text-[10px] opacity-60">比對範圍：衣櫃同部位（${escapeHtml(SLOT_LABELS[r.part] || r.part)}${r.partInferred ? '，部位由類型／品名推斷' : ''}）共 ${r.poolCount} 件；視覺用到 ${escapeHtml(used(near.s.visComps).join('、') || '—')}（覆蓋 ${pct(near.s.visCov)}%）；用途用到 ${escapeHtml(used(near.s.useComps).join('、') || '—')}（覆蓋 ${pct(near.s.useCov)}%）</p>`);
+    if(missTxt) rowsHtml.push(`<p class="text-[10px]" style="color:#8a6d10;">${escapeHtml(missTxt)}。補上後判斷會更準；缺的資料不會被當成「沒有這個特徵」。</p>`);
+    if(r.sameCombo.length) rowsHtml.push(`<p class="text-[10px] opacity-70">同配色已有：${r.sameCombo.slice(0, 3).map(w => escapeHtml(w.name)).join('、')}${r.sameCombo.length > 3 ? '…' : ''}（只看配色，不代表整件重複）</p>`);
+    rowsHtml.push(`<p class="text-[10px] opacity-50">相似度只描述和現有單品的關係，不是購買建議。</p>`);
+    html += `<details class="mt-1"><summary class="text-[11px] opacity-60 cursor-pointer">相似度明細</summary><div class="mt-1 space-y-1">${rowsHtml.join('')}</div></details>`;
+    return html + '</div>';
+  }
+
   function scoreColorFor(v){ return v >= 70 ? 'var(--sage)' : v >= 40 ? '#8a6d10' : 'var(--rust)'; }
   function wishlistScoreHtml(item, res, compact){
     const stars = item.rating
@@ -5577,10 +6052,10 @@
       return `<p class="text-[11px] mt-2 opacity-60">衣櫃還是空的，加入單品後才能算契合度</p><p class="text-xs mt-1">喜愛度 ${stars}</p>`;
     }
     if(res.status === 'insufficient'){
-      return `<p class="text-[11px] mt-2" style="color:var(--rust);">評分資料不足${compact ? '' : `：請按「編輯」補上${KIND_NEED_HINT[res.kind]}（至少兩項能和衣櫃比對）`}</p><p class="text-xs mt-1">喜愛度 ${stars}</p>`;
+      return `<p class="text-[11px] mt-2" style="color:var(--rust);">舊版稀缺度評估：資料不足${compact ? '' : `（補上${KIND_NEED_HINT[res.kind]}，至少兩項能和衣櫃比對）`}</p><p class="text-xs mt-1">喜愛度 ${stars}</p>`;
     }
     const badge = (label, v) => `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs font-mono" style="background:rgba(15,27,45,0.06);">${label} <b style="color:${scoreColorFor(v)};">${Math.round(v)}</b></span>`;
-    let html = `<div class="flex flex-wrap items-center gap-1.5 mt-2">${badge('契合度', res.fit)}<span class="text-xs">${stars}</span>${res.pref !== null ? badge('綜合', res.total) : ''}</div>`;
+    let html = `<div class="flex flex-wrap items-center gap-1.5 mt-2">${badge('舊版稀缺度', res.fit)}<span class="text-xs">${stars}</span>${res.pref !== null ? badge('舊版綜合', res.total) : ''}</div>`;
     if(res.lowPref) html += '<p class="text-[11px] mt-1" style="color:var(--rust);">⚠ 喜愛度偏低，即使契合度高也建議再想想</p>';
     if(compact) return html;
     const rows = SCORE_DIM_DEFS[res.kind].map(d => {
@@ -5592,7 +6067,7 @@
         <p class="text-[10px] opacity-60 mt-0.5">${dim.reasons.map(escapeHtml).join('；')}</p>
       </div>`;
     }).join('');
-    html += `<details class="mt-2"><summary class="text-[11px] opacity-60 cursor-pointer">查看評分明細（${res.kindLabel}標準）</summary><div class="mt-1.5">${res.scope ? `<p class="text-[10px] mb-1" style="color:#8a6d10;">比對範圍：${escapeHtml(res.scope)}</p>` : ''}${rows}${res.smallWardrobe ? `<p class="text-[10px] mt-1" style="color:#8a6d10;">衣櫃的${res.kindLabel}目前只有 ${res.poolCount} ${res.unit}，建議至少 ${res.minPool} ${res.unit}再參考</p>` : ''}</div></details>`;
+    html += `<details class="mt-2"><summary class="text-[11px] opacity-60 cursor-pointer">舊版稀缺度評估明細（${res.kindLabel}標準；之後由新版購買分析取代）</summary><div class="mt-1.5">${res.scope ? `<p class="text-[10px] mb-1" style="color:#8a6d10;">比對範圍：${escapeHtml(res.scope)}</p>` : ''}${rows}${res.smallWardrobe ? `<p class="text-[10px] mt-1" style="color:#8a6d10;">衣櫃的${res.kindLabel}目前只有 ${res.poolCount} ${res.unit}，建議至少 ${res.minPool} ${res.unit}再參考</p>` : ''}</div></details>`;
     return html;
   }
 
@@ -11000,7 +11475,7 @@
   let compatStyle = null;
   const outfitSecOpen = new Set();   // 搭配設定裡展開中的區塊（重畫時保留）
   // 版本標記：確認手機上開的是不是最新版（每次改版更新）
-  const APP_VERSION = '2026-12-10 v5.17（推薦回饋）';
+  const APP_VERSION = '2026-12-11 v5.18-beta（願望清單相似度）';
   const ACCENT_MODE_INFO = {
     free: { label: '自由搭配', desc: '不限制次數，配色檢查通過就可以用（預設）' },
     none: { label: '不使用亮色點綴', desc: '內搭、襪子、帽子、包包只用黑白灰或呼應這套已有的顏色' },
