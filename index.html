@@ -508,6 +508,7 @@
         <label class="block text-xs font-medium mb-1 opacity-70">屬性（全部選填，依類別與部位顯示；用於相似度分析，只填知道的就好）</label>
         <div id="wAttrPanel" class="mb-1 text-sm"></div>
         <div id="wSizeBox" class="mb-3 text-sm"></div>
+        <div id="wPurposeBox" class="mb-3 text-sm"></div>
 
         <div class="grid grid-cols-2 gap-3 mb-4">
           <div>
@@ -531,6 +532,7 @@
       <div class="flex items-center justify-between mb-2 px-1">
         <p class="font-display text-xs tracking-widest" style="color:rgba(244,239,227,0.45);">想買的東西 <span id="wishlistCount"></span></p>
         <div class="flex items-center gap-3">
+          <button id="wishlistGroupToggle" type="button" class="text-[11px] underline" style="color:var(--thread-soft);">依目的分組</button>
           <button id="wishlistSortToggle" type="button" class="text-[11px] underline" style="color:var(--thread-soft);">依舊版評分排序</button>
           <button id="wishlistSelectModeToggle" type="button" class="text-[11px] underline" style="color:var(--thread-soft);">勾選計算金額</button>
         </div>
@@ -552,6 +554,7 @@
         <p class="font-display text-xs tracking-widest mb-1" style="color:var(--rust);">已選金額</p>
         <p id="wishlistSelectedTotal" class="font-mono font-bold text-2xl">$0</p>
         <p id="wishlistSelectedCount" class="text-xs opacity-60 mt-1">已選 0 項</p>
+        <p id="wishlistBudgetInfo" class="text-[11px] opacity-60 mt-2 leading-relaxed"></p>
       </div>
     </section>
 
@@ -2678,8 +2681,10 @@
     };
     if(!item.name) return;
     wishApplyExtras(item, wAttr, wSize);   // v5.18：雙面另一面、可收束、實際尺寸
+    wpApplyPurpose(item, wPurpose);        // v5.20：購買目的（全部選填）
 
-    wishlist.push(item);
+    // v5.20：新項目排在未購買清單最後（已購買的固定在陣列最後）
+    wishlist = [...wishlist.filter(w => w.status !== 'bought'), item, ...wishlist.filter(w => w.status === 'bought')];
     saveWishlist(wishlist);
     showToast(`🌟 已加入願望清單「${item.name}」`);
 
@@ -2696,9 +2701,12 @@
     refreshWishAttrPanel();
     wPrice.value = '';
     wNote.value = '';
+    Object.assign(wPurpose, { main: '', also: [], target: '', note: '', q: '' });
+    wpMountPurpose('wPurposeBox', wPurpose);
 
     renderWishlist();
   });
+  const wPurpose = { main: '', also: [], target: '', note: '', q: '' };   // v5.20：新增表單的購買目的狀態（初始化在檔案最後掛載）
 
   function isUrl(str){
     return /^https?:\/\//i.test(str.trim());
@@ -2709,31 +2717,16 @@
   }
 
   function deleteWishlistItem(id){
-    if(!confirm('確定要從願望清單刪除這一項嗎？')) return;
+    const delIt = wishlist.find(w => w.id === id);
+    if(!confirm(delIt && delIt.status === 'bought' ? '確定要刪除這筆已購買的願望紀錄嗎？已建立的記帳與衣櫃單品不會被刪除。' : '確定要從願望清單刪除這一項嗎？')) return;
     wishlist = wishlist.filter(w => w.id !== id);
     saveWishlist(wishlist);
     renderWishlist();
   }
 
+  // v5.20：按「已購買」改開確認頁；使用者按確認後才寫入，願望項目保留為已購買（不刪除）
   function convertWishlistItem(id){
-    const item = wishlist.find(w => w.id === id);
-    if(!item) return;
-    if(!confirm(`把「${item.name}」轉為已購買，加到新增消費表單嗎？（會從願望清單移除）`)) return;
-
-    // 帶入新增消費表單
-    fName.value = item.name;
-    fSelectedCategories = Array.isArray(item.categories) && item.categories.length ? [...item.categories] : [item.category || '其他'];
-    renderTagPicker('fCategoryPicker', fSelectedCategories);
-    fOrigin.value = item.origin === 'import' ? 'import' : 'local';
-    renderOriginPicker('fOriginPicker', fOrigin);
-    fAmount.value = item.price || '';
-    fDate.value = todayStr();
-    updatePreview();
-
-    wishlist = wishlist.filter(w => w.id !== id);
-    saveWishlist(wishlist);
-    renderWishlist();
-    tabSwitch('add');
+    wpOpenPurchase(id);
   }
 
   function openWishlistEdit(id){
@@ -2769,6 +2762,7 @@
         </div>
         <div id="editWishAttrPanel"></div>
         <div id="editWishSizeBox"></div>
+        <div id="editWishPurposeBox"></div>
         <div class="grid grid-cols-2 gap-3">
           <div>
             <label class="block text-xs opacity-60 mb-1">預估金額</label>
@@ -2795,6 +2789,8 @@
     renderOriginPicker('editWishOriginPicker', editWishOrigin);
     renderStarPicker('editWishRatingPicker', editWishRating);
     refreshEditWishAttr();
+    const editWishPurpose = wpPurposeState(item);   // v5.20
+    wpMountPurpose('editWishPurposeBox', editWishPurpose);
 
     document.getElementById('editWishCancelBtn').addEventListener('click', closeDetail);
     document.getElementById('editWishSaveBtn').addEventListener('click', ()=>{
@@ -2817,6 +2813,7 @@
       };
       delete wishlist[idx].category;
       wishApplyExtras(wishlist[idx], editWishAttr, editWishSize);   // v5.18
+      wpApplyPurpose(wishlist[idx], editWishPurpose);                 // v5.20
       saveWishlist(wishlist);
       renderWishlist();
       closeDetail();
@@ -2826,18 +2823,22 @@
 
   // 調整優先順序：up / down 與相鄰項目交換，top 移到最前面
   function moveWishlistItem(id, act){
-    const idx = wishlist.findIndex(w => w.id === id);
+    // v5.20：只在未購買的項目之間調整，已購買的固定在陣列最後
+    const act0 = wishlist.filter(w => w.status !== 'bought');
+    const bought = wishlist.filter(w => w.status === 'bought');
+    const idx = act0.findIndex(w => w.id === id);
     if(idx === -1) return;
     if(act === 'up' && idx > 0){
-      [wishlist[idx - 1], wishlist[idx]] = [wishlist[idx], wishlist[idx - 1]];
-    }else if(act === 'down' && idx < wishlist.length - 1){
-      [wishlist[idx + 1], wishlist[idx]] = [wishlist[idx], wishlist[idx + 1]];
+      [act0[idx - 1], act0[idx]] = [act0[idx], act0[idx - 1]];
+    }else if(act === 'down' && idx < act0.length - 1){
+      [act0[idx + 1], act0[idx]] = [act0[idx], act0[idx + 1]];
     }else if(act === 'top' && idx > 0){
-      const [item] = wishlist.splice(idx, 1);
-      wishlist.unshift(item);
+      const [item] = act0.splice(idx, 1);
+      act0.unshift(item);
     }else{
       return;
     }
+    wishlist = [...act0, ...bought];
     saveWishlist(wishlist);
     renderWishlist();
   }
@@ -2852,6 +2853,8 @@
     document.getElementById('wishlistSelectedTotal').textContent = fmtMoney(total);
     document.getElementById('wishlistSelectedCount').textContent =
       `已選 ${selectedItems.length} 項` + (noPriceCount > 0 ? `（${noPriceCount} 項沒填金額，未計入）` : '');
+    // v5.20 預算 B1：唯讀參考，沒有預算設定，所以不顯示剩餘預算
+    document.getElementById('wishlistBudgetInfo').textContent = `參考：本月應繳 ${fmtMoney(computeThisMonthTotal())}・剩餘未繳分期 ${fmtMoney(computeRemainingBalance())}（預估價合計只是參考，和單品價值分開看）`;
   }
 
   document.getElementById('wishlistSelectModeToggle').addEventListener('click', ()=>{
@@ -2868,22 +2871,44 @@
     wrap.innerHTML = '';
 
     // 預設：陣列順序就是優先順序（第 1 個最想買）；開啟「依評分排序」時改成依總分由高到低（只影響顯示，不改動你排的順序）
-    const scoreMap = new Map(wishlist.map(w => [w.id, computeWishlistScore(w)]));
+    // v5.20：已購買的項目不在這裡排序，另外放在最下方「已購買」
+    const activeList = wishlist.filter(w => w.status !== 'bought');
+    const scoreMap = new Map(activeList.map(w => [w.id, computeWishlistScore(w)]));
     const scoreVal = w => { const r = scoreMap.get(w.id); return r && r.status === 'ok' ? r.total : -1; };
-    const sorted = wishlistSortByScore ? [...wishlist].sort((a, b) => scoreVal(b) - scoreVal(a)) : wishlist;
+    const groupKey = w => { const m = wpPurposeOf(w).main; return m || '未填主要目的'; };
+    const groupOrder = [...WP_PURPOSES, '未填主要目的'];
+    const sorted = wishlistSortByScore ? [...activeList].sort((a, b) => scoreVal(b) - scoreVal(a))
+      : wishlistGroupByPurpose ? [...activeList].sort((a, b) => groupOrder.indexOf(groupKey(a)) - groupOrder.indexOf(groupKey(b)))
+      : activeList;
+    const noArrows = wishlistSelectMode || wishlistSortByScore || wishlistGroupByPurpose;
     document.getElementById('wishlistSortToggle').textContent = wishlistSortByScore ? '✓ 依舊版評分排序' : '依舊版評分排序';
+    document.getElementById('wishlistGroupToggle').textContent = wishlistGroupByPurpose ? '✓ 依目的分組' : '依目的分組';
     document.getElementById('wishlistSortNote').textContent = wishlistSortByScore
       ? '目前依舊版稀缺度評分高低排列（#為名次），▲▼ 暫時隱藏；關閉後會回到你自己排的順序'
+      : wishlistGroupByPurpose
+      ? '依主要購買目的分組，組內維持你排的順序（# 是原本的優先順序），▲▼ 暫時隱藏'
       : '依優先順序排列，#1 最想買；用 ▲▼ 調整，新加入的項目會排在最後';
     document.getElementById('scoreWardrobeInfo').textContent =
       `目前衣櫃 ${ownedItems().length} 件（建議至少 ${SCORE_MIN_WARDROBE} 件，且風格、色系、材質、花式標記完整，分數才有參考價值）。權重是相對比重，數字越大越重視，設為 0 就不計入該項。`;
     document.getElementById('wishlistCount').textContent = sorted.length > 0 ? `（${sorted.length} 項）` : '';
     empty.classList.toggle('hidden', sorted.length > 0);
     document.getElementById('wishlistSelectModeToggle').classList.toggle('hidden', sorted.length === 0);
+    document.getElementById('wishlistGroupToggle').classList.toggle('hidden', sorted.length === 0);
 
-    sorted.forEach((item, idx) => {
+    let prevGroup = null;
+    sorted.forEach((item, idx0) => {
+      const idx = wishlistGroupByPurpose && !wishlistSortByScore ? activeList.indexOf(item) : idx0;
+      if(wishlistGroupByPurpose && !wishlistSortByScore && groupKey(item) !== prevGroup){
+        prevGroup = groupKey(item);
+        const n = sorted.filter(w => groupKey(w) === prevGroup).length;
+        const hd = document.createElement('p');
+        hd.className = 'wpGroupHd font-display text-xs tracking-widest px-1 pt-2';
+        hd.style.color = 'rgba(244,239,227,0.6)';
+        hd.textContent = `${prevGroup}（${n}）`;
+        wrap.appendChild(hd);
+      }
       const isFirst = idx === 0;
-      const isLast = idx === sorted.length - 1;
+      const isLast = idx === activeList.length - 1;
       const arrowStyle = (disabled) => `background:rgba(15,27,45,0.08); color:var(--ink); ${disabled ? 'opacity:0.25;' : ''}`;
       const card = document.createElement('div');
       card.className = 'tag-card stitch-edge p-4 rise-in';
@@ -2892,9 +2917,9 @@
         <div class="tag-hole"></div>
         <div class="flex items-start gap-3 pr-6">
           <div class="flex flex-col items-center gap-1 shrink-0">
-            ${(wishlistSelectMode || wishlistSortByScore) ? '' : `<button type="button" data-id="${item.id}" data-act="up" ${isFirst ? 'disabled' : ''} class="moveWishBtn btn-press w-7 h-7 rounded-full flex items-center justify-center text-xs" style="${arrowStyle(isFirst)}">▲</button>`}
+            ${noArrows ? '' : `<button type="button" data-id="${item.id}" data-act="up" ${isFirst ? 'disabled' : ''} class="moveWishBtn btn-press w-7 h-7 rounded-full flex items-center justify-center text-xs" style="${arrowStyle(isFirst)}">▲</button>`}
             <span class="font-display text-sm" style="color:var(--rust);">#${idx + 1}</span>
-            ${(wishlistSelectMode || wishlistSortByScore) ? '' : `<button type="button" data-id="${item.id}" data-act="down" ${isLast ? 'disabled' : ''} class="moveWishBtn btn-press w-7 h-7 rounded-full flex items-center justify-center text-xs" style="${arrowStyle(isLast)}">▼</button>`}
+            ${noArrows ? '' : `<button type="button" data-id="${item.id}" data-act="down" ${isLast ? 'disabled' : ''} class="moveWishBtn btn-press w-7 h-7 rounded-full flex items-center justify-center text-xs" style="${arrowStyle(isLast)}">▼</button>`}
           </div>
           <div class="flex items-start gap-2.5 min-w-0 flex-1">
             ${wishlistSelectMode ? `<input type="checkbox" class="selChkWish shrink-0 mt-0.5 w-4 h-4" data-id="${item.id}" ${wishlistSelectedIds.has(item.id) ? 'checked' : ''}>` : ''}
@@ -2904,20 +2929,31 @@
               ${item.note ? (isUrl(item.note)
                 ? `<a href="${escapeHtml(item.note)}" target="_blank" rel="noopener" class="text-xs underline mt-1 inline-block" style="color:var(--rust);">🔗 查看連結</a>`
                 : `<p class="text-xs opacity-60 mt-1">${escapeHtml(item.note)}</p>`) : ''}
-              ${wishlistScoreHtml(item, scoreMap.get(item.id), wishlistSelectMode)}${wishSimSafe(item, wishlistSelectMode)}
+              ${wpEvalSafe(item, wishlistSelectMode)}${wishlistScoreHtml(item, scoreMap.get(item.id), wishlistSelectMode)}${wishSimSafe(item, wishlistSelectMode)}
             </div>
           </div>
         </div>
         ${wishlistSelectMode ? '' : `
         <div class="flex gap-2 mt-3">
           <button data-id="${item.id}" class="convertBtn btn-press flex-1 py-2 rounded-lg text-xs font-display tracking-wide" style="background:var(--sage); color:var(--ink);">🛒 已購買</button>
-          ${(isFirst || wishlistSortByScore) ? '' : `<button data-id="${item.id}" data-act="top" class="moveWishBtn btn-press px-3 py-2 rounded-lg text-xs font-display tracking-wide" style="background:rgba(15,27,45,0.08); color:var(--ink);">置頂</button>`}
+          ${(isFirst || wishlistSortByScore || wishlistGroupByPurpose) ? '' : `<button data-id="${item.id}" data-act="top" class="moveWishBtn btn-press px-3 py-2 rounded-lg text-xs font-display tracking-wide" style="background:rgba(15,27,45,0.08); color:var(--ink);">置頂</button>`}
           <button data-id="${item.id}" class="editWishBtn btn-press px-3 py-2 rounded-lg text-xs font-display tracking-wide" style="background:rgba(201,162,39,0.2); color:#8a6d10;">✏️ 編輯</button>
           <button data-id="${item.id}" class="delWishBtn btn-press px-3 py-2 rounded-lg text-xs font-display tracking-wide" style="background:rgba(180,83,42,0.18); color:var(--rust);">刪除</button>
         </div>`}
       `;
       wrap.appendChild(card);
     });
+    // v5.20：已購買區（勾選模式時不顯示）
+    if(!wishlistSelectMode){
+      wrap.insertAdjacentHTML('beforeend', wpBoughtHtml());
+      const bs = document.getElementById('wpBoughtSec');
+      if(bs){
+        bs.open = wpBoughtOpen;
+        bs.addEventListener('toggle', () => { wpBoughtOpen = bs.open; });
+        bs.querySelectorAll('.wpRestoreBtn').forEach(b => b.addEventListener('click', () => wpRestore(b.dataset.id)));
+        bs.querySelectorAll('.wpOpenWd').forEach(b => b.addEventListener('click', () => { tabSwitch('wardrobe'); openWardrobeItemDetail(b.dataset.id); }));
+      }
+    }
 
     wrap.querySelectorAll('.moveWishBtn').forEach(btn=>{
       btn.addEventListener('click', ()=> moveWishlistItem(btn.dataset.id, btn.dataset.act));
@@ -6477,6 +6513,544 @@
     cwRender();
   }
 
+  // ---------- v5.20-beta：願望清單購買決策與購入轉移（wp* 模組）----------
+  // 多維度呈現：喜愛度／審美依據／視覺與用途（v5.18，不改）／功能覆蓋／購買目的／新價值描述／預算（唯讀）。
+  // 不建立新總分、不排名；舊版稀缺度保留。購買目的只決定呈現順序，不加減分。
+  // 購入轉移：確認頁 → 使用者確認才寫入；願望項目保留為「已購買」，不刪除；不自動出清任何單品。
+  const WP_PURPOSES = ['填補類型缺口', '新輪廓或版型', '新顏色或配色', '季節或機能需求', '替換或升級', '日常百搭', '補充特定風格', '單純喜歡或收藏', '其他'];
+  const WP_UPGRADE = '替換或升級', WP_LIKE = '單純喜歡或收藏';
+  // 已確認的審美偏好（AESTHETICS §1；使用者 2026-12-13 E5）。其他風格一律「推論參考」，不判定不符合
+  const WP_PREF_STYLES = { '日系': '日系主框架', '休閒': '日系休閒', '極簡': '極簡', '工裝復古': '軍工裝', 'Techwear 都會機能': '機能時裝', '機能戶外': '機能時裝', '正式': '寬鬆正裝' };
+  const WP_CFG = {
+    tempTol: 1,          // 和自動穿搭嚴格保暖資格相同的容許差（唯讀沿用）
+    tempBases: [1, 2],   // 外層／中層假設裡面搭保暖 1～2 的上衣（研究參考）
+    tempFull: 0.8,       // 氣溫範圍重疊 ≥ 80% 算完全滿足
+    visClose: 0.8,       // 功能重疊描述：完全滿足且視覺相似 ≥ 0.8
+    visDiff: 0.6,        // 造型延伸：覆蓋高但視覺 < 0.6
+  };
+  const wpIsBought = w => !!w && w.status === 'bought';
+  const wpActive = () => wishlist.filter(w => !wpIsBought(w));
+  const wpBought = () => wishlist.filter(wpIsBought);
+  function wpPurposeOf(w){ const p = w && w.purpose; return p && typeof p === 'object' ? { main: p.main || '', also: Array.isArray(p.also) ? p.also.filter(Boolean) : [], target: p.target || '', note: p.note || '' } : { main: '', also: [], target: '', note: '' }; }
+  const wpHasPurpose = (w, k) => { const p = wpPurposeOf(w); return p.main === k || p.also.includes(k); };
+  const wpIsSport = it => categoriesOf(it).includes('跑步用品') || slotOfCategories(categoriesOf(it)) === 'sport' || (it.styles || [])[0] === '運動跑步';
+  const wpH = s => escapeHtml(String(s == null ? '' : s));
+
+  // ---- 購買目的：表單元件（新增與編輯共用；全部選填）----
+  function wpPurposeState(w){ const p = wpPurposeOf(w); return { main: p.main, also: [...p.also], target: p.target, note: p.note, q: '' }; }
+  function wpPurposeToField(st){
+    const out = { main: st.main || '', also: (st.also || []).filter(x => x && x !== st.main).slice(0, 2), target: '', note: (st.note || '').trim() };
+    if((out.main === WP_UPGRADE || out.also.includes(WP_UPGRADE)) && st.target && wardrobe.some(w => w.id === st.target)) out.target = st.target;
+    return (out.main || out.also.length || out.note) ? out : null;
+  }
+  function wpApplyPurpose(item, st){ const p = wpPurposeToField(st); if(p) item.purpose = p; else delete item.purpose; return item; }
+  function wpMountPurpose(boxId, st){
+    const box = document.getElementById(boxId);
+    if(!box) return;
+    const prev = box.querySelector('details');
+    const wasOpen = !!(prev && prev.open);
+    const sum = () => { const p = wpPurposeToField(st); return p ? [p.main, ...p.also.map(x => '＋' + x)].filter(Boolean).join('') || '有備註' : '未填'; };
+    const needTarget = st.main === WP_UPGRADE || st.also.includes(WP_UPGRADE);
+    const tgt = st.target ? wardrobe.find(w => w.id === st.target) : null;
+    const chip = (k, on, cls) => `<button type="button" class="${cls} chip btn-press px-2.5 rounded-full text-xs" data-k="${wpH(k)}" style="min-height:2.25rem;${on ? 'background:var(--ink);color:var(--paper);' : ''}">${wpH(k)}</button>`;
+    let html = `<details class="fsec" data-sec="purpose"${wasOpen ? ' open' : ''}><summary><span class="fsec-title">購買目的</span><span class="fsec-val">${wpH(sum())}</span><span class="fsec-chev">▸</span></summary><div class="fsec-body">
+      <p class="text-[11px] opacity-60 leading-relaxed">全部選填。目的只決定評估資訊的呈現順序，不會加減分。</p>
+      <p class="text-xs mt-2 mb-1 opacity-70">主要目的（單選，再點一次取消）</p><div class="flex flex-wrap gap-1.5">${WP_PURPOSES.map(k => chip(k, st.main === k, 'wpMain')).join('')}</div>
+      <p class="text-xs mt-3 mb-1 opacity-70">次要目的（最多 2 個）</p><div class="flex flex-wrap gap-1.5">${WP_PURPOSES.filter(k => k !== st.main).map(k => chip(k, st.also.includes(k), 'wpAlso')).join('')}</div>`;
+    if(needTarget){
+      html += `<p class="text-xs mt-3 mb-1 opacity-70">要替換或升級的衣櫃單品（選填，只做比較，不會出清或修改原單品）</p>
+        ${tgt ? `<div class="flex items-center gap-2 text-xs"><span class="flex-1 min-w-0 truncate">已選：${wpH(tgt.name)}</span><button type="button" class="wpTgtClear underline opacity-70" style="min-height:2.25rem;">取消</button></div>` : ''}
+        <input type="search" class="wpTgtQ w-full px-3 py-2.5 rounded-lg text-base" placeholder="搜尋衣櫃單品名稱" value="${wpH(st.q)}" style="background:#fff;color:var(--ink);border:1px solid rgba(15,27,45,0.15);">
+        <div class="wpTgtList mt-1 space-y-1"></div>`;
+    }
+    html += `<p class="text-xs mt-3 mb-1 opacity-70">備註</p><input type="text" class="wpNote w-full px-3 py-2.5 rounded-lg text-base" value="${wpH(st.note)}" placeholder="例如：想要一件下雨也能穿的黑外套" style="background:#fff;color:var(--ink);border:1px solid rgba(15,27,45,0.15);">
+      </div></details>`;
+    box.innerHTML = html;
+    const rerender = () => wpMountPurpose(boxId, st);
+    box.querySelectorAll('.wpMain').forEach(b => b.addEventListener('click', () => { st.main = st.main === b.dataset.k ? '' : b.dataset.k; st.also = st.also.filter(x => x !== st.main); if(st.main === '其他' && !st.note) {} rerender(); }));
+    box.querySelectorAll('.wpAlso').forEach(b => b.addEventListener('click', () => {
+      const k = b.dataset.k;
+      if(st.also.includes(k)) st.also = st.also.filter(x => x !== k);
+      else if(st.also.length < 2) st.also.push(k);
+      else { showToast('次要目的最多 2 個'); return; }
+      rerender();
+    }));
+    const note = box.querySelector('.wpNote');
+    note.addEventListener('input', () => { st.note = note.value; box.querySelector('.fsec-val').textContent = sum(); });
+    const clr = box.querySelector('.wpTgtClear');
+    if(clr) clr.addEventListener('click', () => { st.target = ''; rerender(); });
+    const q = box.querySelector('.wpTgtQ');
+    if(q){
+      const paint = () => {
+        const s = st.q.trim().toLowerCase();
+        const list = box.querySelector('.wpTgtList');
+        const its = s ? ownedItems().filter(w => (w.name || '').toLowerCase().includes(s)).slice(0, 8) : [];
+        list.innerHTML = its.map(w => `<button type="button" class="wpTgtPick btn-press w-full text-left rounded-lg px-2.5 text-xs" data-id="${wpH(w.id)}" style="background:rgba(15,27,45,0.05);min-height:2.5rem;">${wpH(w.name)}</button>`).join('');
+        list.querySelectorAll('.wpTgtPick').forEach(b => b.addEventListener('click', () => { st.target = b.dataset.id; st.q = ''; rerender(); }));
+      };
+      q.addEventListener('input', () => { st.q = q.value; paint(); });
+      paint();
+    }
+  }
+
+  // ---- 功能覆蓋（四種狀態：1 完全滿足／0.5 部分滿足／0 明確不滿足／null 未知）----
+  // 氣溫範圍：唯讀沿用 v5.16 保暖模型（targetWarmth、bottomTargetWarmth、高溫多層負擔 hotLayerLoad 的規則），屬研究參考
+  function wpTempBand(it){
+    const wv = it.warmth || 0;
+    if(!wv || itemKind(it) !== 'apparel') return null;
+    const part = wishPartOf(it).part;
+    const ok = [];
+    for(let T = -2; T <= 32; T++){
+      let fit = false;
+      if(part === 'bottom') fit = Math.abs(wv - bottomTargetWarmth(T)) <= WP_CFG.tempTol;
+      else if(part === 'top' || part === 'outer'){
+        const roles = it.layers || [];
+        const asLayer = part === 'outer' || roles.includes('outer') || roles.includes('mid');
+        const asSolo = part === 'top' && (!roles.length || roles.includes('solo') || roles.includes('inner'));
+        const tg = targetWarmth(T);
+        // 高溫多層負擔：沿用 v5.16 L1（≥26°C 多一層外層／中層加 1），保留薄防曬外套等高溫穿法
+        const load = T >= HOT_LOAD_T && WARM_CFG.hotLayer ? WARM_CFG.hotLayer : 0;
+        if(asLayer && WP_CFG.tempBases.some(b => Math.abs(b + wv + load - tg) <= WP_CFG.tempTol)) fit = true;
+        if(asSolo && Math.abs(wv - tg) <= WP_CFG.tempTol) fit = true;
+      }else return null;
+      if(fit) ok.push(T);
+    }
+    return ok.length ? [ok[0], ok[ok.length - 1]] : null;
+  }
+  const WP_STATE_TEXT = { 1: '完全滿足', 0.5: '部分滿足', 0: '不滿足', null: '未知' };
+  function wpNeeds(it){
+    const n = [];
+    const part = wishPartOf(it).part;
+    if(itemKind(it) === 'shoes') return n;   // E10：鞋款機能資料不足時不推論；鞋款目前只用用途相似度（v5.18）
+    if((part === 'top' || part === 'outer') && (it.layers || []).length) n.push({ k: 'role', label: '層次角色：' + it.layers.map(x => LAYER_LABELS && LAYER_LABELS[x] ? LAYER_LABELS[x] : x).join('／'), v: [...it.layers], must: true });
+    const band = wpTempBand(it);
+    if(band) n.push({ k: 'temp', label: `適穿氣溫約 ${band[0]}～${band[1]}°C（研究參考）`, v: band, must: true, sub: true });
+    (it.functions || []).forEach(f => n.push({ k: 'fn', label: '機能：' + f, v: f, must: true, sub: true }));
+    if((it.seasons || []).length) n.push({ k: 'season', label: '季節：' + it.seasons.join('、'), v: [...it.seasons], must: true });
+    if((it.features || []).includes('百搭')) n.push({ k: 'versatile', label: '百搭', v: true, must: true });
+    return n;
+  }
+  function wpNeedState(nd, w){
+    if(nd.k === 'role'){ const r = w.layers || []; if(!r.length) return null; const hit = nd.v.filter(x => r.includes(x)).length; return hit === nd.v.length ? 1 : hit ? 0.5 : 0; }
+    if(nd.k === 'temp'){ const b = wpTempBand(w); if(!b) return null; const lo = Math.max(b[0], nd.v[0]), hi = Math.min(b[1], nd.v[1]); if(hi < lo) return 0; const r = (hi - lo + 1) / (nd.v[1] - nd.v[0] + 1); return r >= WP_CFG.tempFull ? 1 : 0.5; }
+    if(nd.k === 'fn'){
+      const h = w.functions || [];
+      if(!h.length) return null;   // 機能空白＝未知（不算缺口，也不算已滿足）
+      if(h.includes(nd.v)) return 1;
+      if(nd.v === '防潑水' && h.includes('防水')) return 1;   // 防水可以涵蓋防潑水
+      if(nd.v === '防水' && h.includes('防潑水')) return 0.5;  // 反過來只算部分
+      return 0;
+    }
+    if(nd.k === 'season'){ const s = w.seasons || []; if(!s.length) return null; const hit = nd.v.filter(x => s.includes(x)).length; return hit === nd.v.length ? 1 : hit ? 0.5 : 0; }
+    if(nd.k === 'versatile'){ return (w.features || []).includes('百搭') ? 1 : null; }   // 沒標百搭＝未知；中性色／跨風格只當參考
+    return null;
+  }
+  function wpCoverage(it){
+    const needs = wpNeeds(it);
+    const kind = itemKind(it);
+    const part = wishPartOf(it).part;
+    const res = { needs, kind, part };
+    if(kind === 'shoes'){ res.status = 'shoes'; return res; }
+    // 包、飾品、帽、襪、配件：目前沒有可用的功能需求模型，不做覆蓋判斷（不算資料不足）
+    if(kind === 'bag' || kind === 'jewelry' || ['hat', 'socks', 'accessory'].includes(part)){ res.status = 'na'; return res; }
+    const substantive = needs.filter(n => n.sub).length;
+    if(!part || needs.length < 2 || !substantive){ res.status = 'insufficient'; return res; }
+    const pool = ownedItems().filter(w => itemKind(w) === kind && wishPartOf(w).part === part);
+    res.poolCount = pool.length;
+    if(!pool.length){ res.status = 'empty'; return res; }
+    const rows = pool.map(w => {
+      const st = needs.map(nd => wpNeedState(nd, w));
+      const known = st.filter(x => x != null);
+      const sim = wishPairSim(it, w);
+      // sat＝已知且滿足的量（完全 1、部分 0.5）；排序先看滿足量，再看已知項數（避免資料少的單品因平均高而排前面）
+      const sat = known.reduce((a, b) => a + b, 0);
+      return { w, st, known: known.length, sat, score: known.length ? sat / known.length : null, full: known.length === needs.length && st.every(x => x === 1), vis: sim.vis };
+    });
+    const ranked = rows.filter(r => r.known > 0).sort((a, b) => (b.sat - a.sat) || (b.known - a.known) || (b.score - a.score));
+    res.top = ranked.slice(0, 3);
+    res.full = rows.filter(r => r.full);
+    // 聯合覆蓋：最接近三件各需求的最好狀態（只代表功能上有人做得到，不是單件替代，也不代表能一起穿）
+    res.union = needs.map((nd, i) => { const v = res.top.map(r => r.st[i]).filter(x => x != null); return v.length ? Math.max(...v) : null; });
+    // 已知比例：每個需求在同部位有幾件單品可以判斷
+    res.knownRatio = needs.map((nd, i) => rows.filter(r => r.st[i] != null).length / rows.length);
+    // 明確缺口：同部位有可判斷的單品，而且全部都明確不滿足
+    res.gaps = needs.filter((nd, i) => rows.some(r => r.st[i] != null) && rows.every(r => r.st[i] == null || r.st[i] === 0));
+    // 只有部分滿足：同部位可判斷的單品最好也只到部分（例如只有防潑水、需要防水）；氣溫是近似值，不列入
+    res.partial = needs.filter((nd, i) => { if(nd.k === 'temp') return false; const v = rows.map(r => r.st[i]).filter(x => x != null); return v.length && Math.max(...v) === 0.5; });
+    const avgKnown = res.knownRatio.reduce((a, b) => a + b, 0) / needs.length;
+    res.completeness = avgKnown >= 0.7 ? '高' : avgKnown >= 0.4 ? '中' : '低';
+    res.status = 'ok';
+    return res;
+  }
+
+  // ---- 審美依據（依類別與用途；不算分、不建立總分）----
+  function wpStyleStats(){
+    const worn = new Set(wearLog.flatMap(l => l.itemIds || []));
+    const m = {};
+    ownedItems().forEach(w => { const s = (w.styles || [])[0]; if(!s) return; const o = m[s] || (m[s] = { n: 0, hi: 0, worn: 0 }); o.n++; if((w.rating || 0) >= 4) o.hi++; if(worn.has(w.id)) o.worn++; });
+    return m;
+  }
+  function wpAesthetic(it, stats){
+    const kind = itemKind(it);
+    const sport = kind === 'apparel' && wpIsSport(it);
+    const rows = [];   // [項目, 依據, 狀態 ok/info/infer/missing]
+    let fitOk = null;
+    if(kind === 'apparel' && !sport){
+      if(it.fit === '寬鬆' || it.fit === 'Oversized'){ rows.push([`量感：${it.fit}`, '已確認偏好（寬鬆／大廓形）', 'ok']); fitOk = true; }
+      else if(it.fit){ rows.push([`量感：${it.fit}`, '描述（不在已確認的偏好量感內，不判定不符）', 'info']); fitOk = false; }
+      else rows.push(['量感', '沒有填', 'missing']);
+      if(it.outline) rows.push([`輪廓：${it.outline}`, '描述', 'info']);
+    }else if(sport){
+      rows.push(['運動用品', '以用途為主，不套用日常寬鬆版型偏好', 'info']);
+      if((it.functions || []).length) rows.push([`機能：${it.functions.join('、')}`, '描述', 'info']);
+    }else if(kind === 'shoes'){
+      if(it.shoeVolume) rows.push([`鞋型份量：${it.shoeVolume}`, '描述', 'info']);
+      if((it.types || []).length) rows.push([`鞋款：${it.types.join('、')}`, '描述', 'info']);
+    }else{
+      if((it.types || []).length) rows.push([`類型：${it.types.join('、')}`, '描述', 'info']);
+      if((it.materials || []).length) rows.push([`材質：${it.materials.join('、')}`, '描述', 'info']);
+    }
+    let prefTop2 = false;
+    (it.styles || []).forEach((s, i) => {
+      if(WP_PREF_STYLES[s] && !(s === '正式' && kind === 'apparel' && fitOk === false)){ rows.push([`風格 #${i + 1}：${s}`, `已確認偏好（${WP_PREF_STYLES[s]}）`, 'ok']); if(i < 2) prefTop2 = true; }
+      else { const st = stats[s]; rows.push([`風格 #${i + 1}：${s}`, st ? `推論參考：衣櫃第一風格 ${st.n} 件，其中 4～5★ ${st.hi} 件、有穿著紀錄 ${st.worn} 件` : '推論參考：衣櫃沒有以此為第一風格的單品', 'infer']); }
+    });
+    if(!(it.styles || []).length) rows.push(['風格', '沒有填', 'missing']);
+    let level;
+    const hasStyles = (it.styles || []).length > 0;
+    if(kind === 'apparel' && !sport){
+      if(!hasStyles && !it.fit) level = 'none';
+      else if(fitOk === true && prefTop2) level = 'match';
+      else if(fitOk === true || prefTop2) level = 'part';
+      else level = 'infer';
+    }else{
+      level = !hasStyles ? 'none' : prefTop2 ? 'match' : 'infer';
+    }
+    return { rows, level, sport };
+  }
+  const WP_AES_TEXT = { match: '符合已確認偏好', part: '部分符合已確認偏好', infer: '只有推論參考', none: '審美資料不足' };
+
+  // ---- 新價值描述（可多個；只描述，不是購買建議）----
+  function wpSignals(it, cov, sim){
+    const out = [];   // { k, text, why }
+    const part = wishPartOf(it).part;
+    const pool = part ? ownedItems().filter(w => itemKind(w) === itemKind(it) && wishPartOf(w).part === part) : [];
+    // 補充潛力：已知資料下，同部位沒有單品滿足某項需求；或目的為填補類型缺口且同部位沒有同類別
+    if(cov && cov.status === 'ok' && (cov.gaps.length || cov.partial.length)){
+      const nm = g => g.label.replace(/^機能：/, '');
+      out.push({ k: 'fill', text: '具有補充潛力', why: [cov.gaps.length ? `同部位已知資料的單品都沒有：${cov.gaps.map(nm).join('、')}` : '', cov.partial.length ? `同部位已知資料的單品只有部分滿足：${cov.partial.map(nm).join('、')}` : ''].filter(Boolean).join('；') + '（機能空白的單品不算，請自己確認）' });
+    }
+    if(wpHasPurpose(it, '填補類型缺口') && part){
+      const cats = categoriesOf(it).filter(c => c !== '其他');
+      const same = pool.filter(w => categoriesOf(w).some(c => cats.includes(c))).length;
+      if(cats.length && same === 0) out.push({ k: 'fill', text: '具有補充潛力', why: `同部位沒有「${cats.join('、')}」` });
+    }
+    if(wpHasPurpose(it, WP_UPGRADE)) out.push({ k: 'upgrade', text: '符合升級目的', why: '依你填的購買目的；材質或機能不同不代表品質一定較好' });
+    // 造型延伸：主色在同部位沒有接近色、輪廓少見，或功能相近的單品外觀不同
+    const mc = (it.colors || [])[0];
+    const ci = mc && typeof cwColorOf === 'function' ? cwColorOf(mc) : null;
+    const why = [];
+    if(ci && pool.length){ const near = pool.filter(w => { const c = cwColorOf((w.colors || [])[0] || ''); return c && cwDeltaE(c.hex, ci.hex) <= 0.06; }).length; if(near === 0) why.push(`同部位沒有主色接近「${mc}」的單品`); }
+    if(it.outline && pool.length){ const n = pool.filter(w => w.outline === it.outline).length; if(n <= 1) why.push(`同部位「${it.outline}」只有 ${n} 件`); }
+    if(cov && cov.status === 'ok' && cov.top.length && cov.top[0].sat / cov.needs.length >= 0.75 && cov.top[0].vis != null && cov.top[0].vis < WP_CFG.visDiff) why.push(`功能最接近的「${cov.top[0].w.name}」外觀不同（視覺 ${Math.round(cov.top[0].vis * 100)}）`);
+    if(why.length) out.push({ k: 'style', text: '具有造型延伸潛力', why: why.join('；') });
+    // 功能重疊：有單品完全滿足全部已列需求，而且外觀也相近
+    if(cov && cov.status === 'ok'){
+      const close = cov.full.filter(r => r.vis != null && r.vis >= WP_CFG.visClose).sort((a, b) => b.vis - a.vis)[0];
+      if(close) out.push({ k: 'overlap', text: '功能重疊程度較高', why: `「${close.w.name}」滿足全部已列需求，外觀也相近（視覺 ${Math.round(close.vis * 100)}）` });
+    }
+    if(wpHasPurpose(it, WP_LIKE)) out.push({ k: 'like', text: '主要基於個人喜愛', why: '依你填的購買目的' });
+    return out;
+  }
+  const WP_SIG_STYLE = { fill: 'background:rgba(88,129,87,0.18);', upgrade: 'background:rgba(201,162,39,0.22);', style: 'background:rgba(59,91,146,0.15);', overlap: 'background:rgba(15,27,45,0.09);', like: 'background:rgba(180,83,42,0.14);' };
+
+  // ---- 升級比較（只列差異，不判斷好壞）----
+  function wpUpgradeDiff(it, t){
+    const f = (label, a, b) => { const A = Array.isArray(a) ? a.join('、') : (a || ''); const B = Array.isArray(b) ? b.join('、') : (b || ''); return A && B && A !== B ? `${label}：${B} → ${A}` : null; };
+    return [f('顏色', it.colors, t.colors), f('材質', it.materials, t.materials), f('機能', it.functions, t.functions), f('保暖度', it.warmth || '', t.warmth || ''), f('量感', it.fit, t.fit), f('輪廓', it.outline, t.outline), f('季節', it.seasons, t.seasons)].filter(Boolean);
+  }
+
+  // ---- 預算 B1（唯讀；不顯示未設定的剩餘預算）----
+  function wpBudgetHtml(price){
+    return `<p class="text-[11px] opacity-70 leading-relaxed">預估價 ${price ? fmtMoney(price) : '未填'}・本月應繳 ${fmtMoney(computeThisMonthTotal())}・剩餘未繳分期 ${fmtMoney(computeRemainingBalance())}</p><p class="text-[10px] opacity-50">只是參考數字，和這件單品的價值分開看；沒有設定預算，所以不計算剩餘預算。</p>`;
+  }
+
+  // ---- 卡片：多維度評估（摘要＋可展開明細）----
+  function wpEvalHtml(it, compact){
+    let cov = null, sim = null, aes = null, sig = [];
+    try{ cov = wpCoverage(it); }catch(e){ console.error('wpCoverage', e); }
+    try{ sim = wishSimilarity(it); }catch(e){ sim = null; }
+    try{ aes = wpAesthetic(it, wpStyleStats()); }catch(e){ console.error('wpAesthetic', e); }
+    try{ sig = wpSignals(it, cov, sim); }catch(e){ console.error('wpSignals', e); }
+    const p = wpPurposeOf(it);
+    const tags = [p.main ? `<span class="text-[10px] px-1.5 py-0.5 rounded" style="background:var(--ink);color:var(--paper);">${wpH(p.main)}</span>` : '', ...p.also.map(a => `<span class="text-[10px] px-1.5 py-0.5 rounded" style="border:1px solid rgba(15,27,45,0.35);">${wpH(a)}</span>`)].filter(Boolean).join(' ');
+    // 各維度的資料不足獨立標示（不因某一維度不足而取消其他維度）
+    const lacks = [];
+    if(!p.main && !p.also.length) lacks.push('目的未填');
+    if(cov && cov.status === 'insufficient') lacks.push('功能：資料不足');
+    if(cov && cov.status === 'shoes') lacks.push('鞋款功能：不推論');
+    if(aes && aes.level === 'none') lacks.push('審美：資料不足');
+    if(sim && sim.confidence === 'low') lacks.push('相似度信心低');
+    const sigUniq = []; sig.forEach(s => { if(!sigUniq.some(x => x.text === s.text)) sigUniq.push(s); });
+    let html = `<div class="mt-2">`;
+    if(tags) html += `<p class="flex flex-wrap gap-1 items-center">${tags}</p>`;
+    html += `<p class="flex flex-wrap gap-1 mt-1">${sigUniq.map(s => `<span class="text-[10px] px-1.5 py-0.5 rounded-full" style="${WP_SIG_STYLE[s.k] || ''}">${wpH(s.text)}</span>`).join('')}${aes ? `<span class="text-[10px] px-1.5 py-0.5 rounded-full" style="background:rgba(15,27,45,0.06);">審美：${WP_AES_TEXT[aes.level]}</span>` : ''}${lacks.map(l => `<span class="text-[10px] px-1.5 py-0.5 rounded-full opacity-60" style="border:1px dashed rgba(15,27,45,0.35);">${wpH(l)}</span>`).join('')}</p>`;
+    if(compact) return html + '</div>';
+    // 明細：依購買目的決定區塊順序（只影響呈現）
+    const sec = {};
+    sec.value = sigUniq.length ? `<div>${sigUniq.map(s => `<p class="text-[11px] leading-relaxed"><b>${wpH(s.text)}</b>：${wpH(s.why)}</p>`).join('')}<p class="text-[10px] opacity-50 mt-0.5">這些是描述，不是購買建議；同類件數少或沒有替代品，不代表購入價值一定高。</p></div>` : `<p class="text-[11px] opacity-60">沒有可描述的新價值訊號（可能是資料不足）。</p>`;
+    // 功能覆蓋
+    if(!cov || cov.status === 'insufficient'){
+      const miss = [];
+      if(itemKind(it) === 'apparel'){ if(!it.warmth) miss.push('保暖度'); if(!(it.functions || []).length) miss.push('機能'); if(['top', 'outer'].includes(cov && cov.part) && !(it.layers || []).length) miss.push('層次'); }
+      sec.cover = `<p class="text-[11px] opacity-70">功能需求資料不足，暫不判斷覆蓋${miss.length ? `（建議補填：${miss.join('、')}）` : ''}。只填季節不足以判斷。</p>`;
+    }else if(cov.status === 'shoes') sec.cover = `<p class="text-[11px] opacity-70">鞋款的機能資料不足，不推論功能覆蓋；請參考下方用途相似度（同類型鞋款用途相似不代表功能相同）。</p>`;
+    else if(cov.status === 'na') sec.cover = `<p class="text-[11px] opacity-70">包、帽、襪與飾品目前不做功能覆蓋判斷；請參考視覺與用途相似度。</p>`;
+    else if(cov.status === 'empty') sec.cover = `<p class="text-[11px] opacity-70">衣櫃同部位沒有單品可比較。</p>`;
+    else {
+      const st = v => v == null ? '<span class="opacity-50">未知</span>' : v === 1 ? '✓ 完全' : v === 0.5 ? '△ 部分' : '✕ 不滿足';
+      sec.cover = `<p class="text-[11px] opacity-60">需求（資料完整度：${cov.completeness}）</p>` +
+        cov.needs.map((nd, i) => `<p class="text-[11px] leading-relaxed">・${wpH(nd.label)}　<span class="opacity-60">同部位可判斷 ${Math.round(cov.knownRatio[i] * 100)}%</span></p>`).join('') +
+        cov.top.map(r => `<div class="mt-1.5 rounded-lg px-2 py-1.5" style="background:rgba(15,27,45,0.04);"><p class="text-[11px] font-medium">${wpH(r.w.name)}<span class="opacity-60 font-normal">　已知 ${r.known}/${cov.needs.length} 項${r.vis != null ? `・視覺 ${Math.round(r.vis * 100)}` : ''}</span></p><p class="text-[10px] leading-relaxed">${cov.needs.map((nd, i) => `${wpH(nd.label.split('：')[0].replace(/（.*$/, ''))}${nd.k === 'fn' ? '・' + wpH(nd.v) : ''} ${st(r.st[i])}`).join('；')}</p></div>`).join('') +
+        `<p class="text-[11px] mt-1.5">完全滿足全部需求的單品：${cov.full.length ? cov.full.map(r => wpH(r.w.name)).join('、') : '沒有'}</p>` +
+        `<p class="text-[11px]">最接近三件合計：${cov.needs.map((nd, i) => `${wpH(nd.k === 'fn' ? nd.v : nd.label.split('：')[0].replace(/（.*$/, ''))} ${cov.union[i] == null ? '未知' : cov.union[i] === 1 ? '✓' : cov.union[i] === 0.5 ? '△' : '✕'}`).join('、')}</p>` +
+        `<p class="text-[10px] opacity-50 leading-relaxed mt-0.5">多件合計只代表功能上有人做得到，不等於單件完全替代，也不代表能一起穿。未知不算缺口也不算滿足。防水可以涵蓋防潑水，反過來只算部分。外觀相似不代表功能可替代，功能相似也不代表造型可以互相取代。${cov.needs.some(n => n.k === 'temp') ? '氣溫範圍依 v5.16 保暖曲線估算（外層假設內搭保暖 1～2，含高溫多穿一層的負擔），只是研究參考。' : ''}${cov.needs.some(n => n.k === 'versatile') ? '百搭只看明確標記；中性色、跨風格只當參考。' : ''}</p>`;
+    }
+    // 審美
+    sec.aes = aes ? aes.rows.map(r => `<p class="text-[11px] leading-relaxed">${r[2] === 'ok' ? '✓' : r[2] === 'missing' ? '？' : '・'} ${wpH(r[0])}　<span class="opacity-60">${wpH(r[1])}</span></p>`).join('') + `<p class="text-[10px] opacity-50 mt-0.5">只對照已確認的審美原則，不算分；衣櫃件數與穿著次數只是推論參考，不代表喜愛程度。喜愛度另外看 ★。</p>` : '';
+    // 升級比較
+    if(wpHasPurpose(it, WP_UPGRADE)){
+      const t = p.target ? wardrobe.find(w => w.id === p.target) : null;
+      sec.upgrade = t ? `<p class="text-[11px]">比較對象：${wpH(t.name)}${itemStatus(t) === 'retired' ? '（已出清）' : ''}</p>${wpUpgradeDiff(it, t).map(d => `<p class="text-[11px]">・${wpH(d)}</p>`).join('') || '<p class="text-[11px] opacity-60">已填的欄位沒有差異</p>'}<p class="text-[10px] opacity-50">只列差異，不判斷哪件比較好；不會出清或修改原單品。</p>` : `<p class="text-[11px] opacity-60">${p.target ? '指定的單品已不在衣櫃' : '沒有指定要替換的單品'}</p>`;
+    }
+    // 需要確認
+    const conf = [];
+    if(sim && sim.dup) conf.push(`可能已有相同單品：${sim.dup.w.name}（請自己確認；${wpHasPurpose(it, WP_LIKE) ? '收藏目的也照樣提示，不代表不該買' : '只是提示'}）`);
+    if(cov && cov.status === 'ok' && cov.top[0] && cov.top[0].known < cov.needs.length) conf.push(`最接近的「${cov.top[0].w.name}」有 ${cov.needs.length - cov.top[0].known} 項需求沒有資料，請自己確認`);
+    if(p.note) conf.push('目的備註：' + p.note);
+    sec.confirm = conf.length ? conf.map(c => `<p class="text-[11px] leading-relaxed">・${wpH(c)}</p>`).join('') : '';
+    sec.budget = wpBudgetHtml(it.price);
+    // 依目的排序區塊
+    const pr = p.main || '';
+    const order = pr === '季節或機能需求' || pr === '填補類型缺口' ? ['cover', 'value', 'aes'] : pr === WP_UPGRADE ? ['upgrade', 'cover', 'value', 'aes'] : pr === '新輪廓或版型' || pr === '新顏色或配色' ? ['value', 'aes', 'cover'] : pr === '補充特定風格' || pr === WP_LIKE ? ['aes', 'value', 'cover'] : ['value', 'cover', 'aes'];
+    if(sec.upgrade && !order.includes('upgrade')) order.push('upgrade');
+    const titles = { value: '新價值描述', cover: '功能覆蓋', aes: '審美依據', upgrade: '升級比較', confirm: '需要你確認', budget: '預算參考（唯讀）' };
+    const body = [...order, 'confirm', 'budget'].filter(k => sec[k]).map(k => `<div class="mt-2"><p class="text-[10px] tracking-widest opacity-60" style="color:var(--rust);">${titles[k]}</p>${sec[k]}</div>`).join('');
+    html += `<details class="mt-1 wpEval"><summary class="text-[11px] opacity-60 cursor-pointer" style="min-height:2rem;display:flex;align-items:center;">購買評估明細</summary><div class="pb-1">${body}</div></details>`;
+    return html + '</div>';
+  }
+  function wpEvalSafe(it, compact){ try{ return wpEvalHtml(it, compact); }catch(e){ console.error('wpEval', e); return '<p class="text-[11px] mt-1 opacity-50">購買評估：計算失敗</p>'; } }
+
+  // ---- 購入轉移 ----
+  // 願望與衣櫃真正共用的欄位：屬性面板全部欄位（attrStateToFields 產生的鍵）＋雙面另一面、可收束、尺寸＋基本資料
+  function wpSharedAttrKeys(){ return Object.keys(attrStateToFields(newAttrState(), 'apparel', ['其他'])); }
+  const WP_EXTRA_KEYS = ['reverse', 'cinchable', 'size'];
+  const wpBrandOf = it => (it.name || '').includes(' - ') ? it.name.split(' - ')[0].trim() : '';
+  function wpBuildWardrobeItem(wish, opt){
+    const it = { id: Date.now().toString(36) + Math.random().toString(36).slice(2, 7), name: wish.name, brand: wpBrandOf(wish), categories: [...categoriesOf(wish)], origin: opt.origin };
+    wpSharedAttrKeys().forEach(k => { if(wish[k] !== undefined) it[k] = JSON.parse(JSON.stringify(wish[k])); });
+    WP_EXTRA_KEYS.forEach(k => { if(wish[k] !== undefined) it[k] = JSON.parse(JSON.stringify(wish[k])); });
+    it.colorsChecked = true; it.stylesChecked = true; it.layersChecked = true;
+    if(it.cinchable) it.cinchChecked = true;   // 願望填了可收束＝已確認；沒填的留給衣櫃的收束確認清單
+    it.rating = wish.rating || 0;
+    it.note = wish.note || '';
+    it.autoFields = [];
+    it.acquiredDate = opt.date;
+    it.addedDate = todayStr();
+    it.fromWishId = wish.id;
+    return it;
+  }
+  // 轉移內容預覽：帶入的欄位與購入後要另外補填的欄位
+  function wpTransferPreview(wish){
+    const label = { colors: '顏色（主副順序）', patterns: '花式', materials: '材質', seasons: '季節', styles: '風格（順位）', types: '類型', functions: '機能', warmth: '保暖度', layers: '層次', features: '設計特徵', fit: '寬鬆程度', outline: '輪廓', proportion: '比例', shoulderType: '肩線', hemShape: '下擺', garmentLen: '衣長', presence: '視覺存在感', role: '穿搭定位', difficulty: '搭配難度', shoeVolume: '鞋型份量', bottomType: '下身類型', garmentType: '服裝類型', neckline: '領型', finish: '質感', slot: '部位', outfitOk: '可否穿搭', reverse: '雙面穿另一面', cinchable: '可收束', size: '尺寸' };
+    const has = k => { const v = wish[k]; return v != null && v !== '' && v !== 0 && !(Array.isArray(v) && !v.length) && !(typeof v === 'object' && !Array.isArray(v) && !Object.keys(v).length); };
+    const keys = [...wpSharedAttrKeys(), ...WP_EXTRA_KEYS];
+    const carried = keys.filter(has).map(k => label[k] || k);
+    const later = [];
+    if(itemKind(wish) === 'apparel'){
+      if(!has('warmth')) later.push('保暖度');
+      if(!has('fit')) later.push('寬鬆程度');
+      if(['top', 'outer'].includes(wishPartOf(wish).part) && !has('layers')) later.push('層次');
+      if((wish.features || []).includes('雙面穿') && !has('reverse')) later.push('雙面穿另一面');
+    }
+    later.push('套裝、不能同搭、拼接' + (itemKind(wish) === 'shoes' ? '、穿著頻率' : '') + '（衣櫃才有的欄位）');
+    return { carried, later };
+  }
+  const wpRecLinkedTo = recId => wishlist.find(w => wpIsBought(w) && w.purchase && w.purchase.recordId === recId);
+  const wpWdLinkedTo = wdId => wishlist.find(w => wpIsBought(w) && w.purchase && w.purchase.wardrobeId === wdId);
+  let wpBusy = false;
+  function wpOpenPurchase(id){
+    const wish = wishlist.find(w => w.id === id);
+    if(!wish) return;
+    if(wpIsBought(wish)){ showToast('這一項已經標記為已購買'); return; }
+    // 上次恢復未購買時留下的關聯：預設改為「連結既有」，避免重複建立
+    const last = (wish.purchaseLog || []).slice().reverse().find(e => e.act === 'bought');
+    const lastRec = last && last.recordId && records.find(r => r.id === last.recordId) && !wpRecLinkedTo(last.recordId) ? last.recordId : '';
+    const lastWd = last && last.wardrobeId && wardrobe.find(w => w.id === last.wardrobeId) && !wpWdLinkedTo(last.wardrobeId) ? last.wardrobeId : '';
+    const st = {
+      amount: wish.price || '', date: todayStr(), origin: wish.origin === 'import' ? 'import' : 'local', inst: 1, rate: 0,
+      rec: lastRec ? 'link' : 'new', recId: lastRec, recQ: '',
+      wd: lastWd ? 'link' : 'new', wdId: lastWd, wdQ: '',
+      reused: !!(lastRec || lastWd),
+    };
+    let dupName = '';
+    try{ const s = wishSimilarity(wish); if(s && s.dup) { dupName = s.dup.w.name; if(!lastWd) st.dupId = s.dup.w.id; } }catch(e){}
+    const prev = wpTransferPreview(wish);
+    const inputStyle = 'background:#fff;color:var(--ink);border:1px solid rgba(15,27,45,0.15);';
+    const seg = (name, cur, opts) => `<div class="grid grid-cols-3 gap-1 p-1 rounded-full" style="background:rgba(15,27,45,0.06);">${opts.map(([k, l]) => `<button type="button" class="wpSeg btn-press rounded-full text-xs" data-g="${name}" data-k="${k}" style="min-height:2.5rem;${cur === k ? 'background:var(--ink);color:var(--paper);font-weight:600;' : ''}">${l}</button>`).join('')}</div>`;
+    const paint = () => {
+      const recSel = st.recId ? records.find(r => r.id === st.recId) : null;
+      const wdSel = st.wdId ? wardrobe.find(w => w.id === st.wdId) : null;
+      const recWd = recSel ? wardrobe.find(w => w.linkedRecordId === recSel.id) : null;
+      const warn = [];
+      if(dupName) warn.push(`衣櫃已有可能相同的單品：「${dupName}」。如果就是這一件，請在衣櫃選「連結既有」。`);
+      if(st.rec === 'link' && recWd && st.wd === 'new') warn.push(`這筆記帳已連結衣櫃單品「${recWd.name}」，新增會多一件；建議衣櫃改選「連結既有」。`);
+      if(st.wd === 'link' && wdSel && wdSel.linkedRecordId && st.rec !== 'none' && (st.rec === 'new' || wdSel.linkedRecordId !== st.recId)) warn.push(`「${wdSel.name}」已連結另一筆記帳，不會改動它原本的連結。`);
+      if(st.reused) warn.push('上次恢復未購買時保留的記帳／衣櫃單品還在，已預設改為連結，避免重複建立。');
+      const recList = st.rec === 'link' ? records.filter(r => !wpRecLinkedTo(r.id) && (!st.recQ.trim() || (r.name || '').toLowerCase().includes(st.recQ.trim().toLowerCase()))).sort((a, b) => (b.date || '').localeCompare(a.date || '')).slice(0, 8) : [];
+      const wdList = st.wd === 'link' ? wardrobe.filter(w => !wpWdLinkedTo(w.id) && (!st.wdQ.trim() || (w.name || '').toLowerCase().includes(st.wdQ.trim().toLowerCase()))).slice(0, 8) : [];
+      detailModalContent.innerHTML = `
+        <div class="flex items-center justify-between mb-2"><p class="font-display text-xs tracking-widest" style="color:var(--rust);">確認購入</p><button id="wpClose" type="button" class="btn-press w-10 h-10 -mr-2 -mt-1 rounded-full text-lg" style="color:var(--ink);" aria-label="關閉">✕</button></div>
+        <p class="text-sm font-semibold">${wpH(wish.name)}</p>
+        <p class="text-[11px] opacity-60">預估價 ${wish.price ? fmtMoney(wish.price) : '未填'}（會保留，不會被實際金額覆寫）</p>
+        ${warn.map(w => `<p class="text-[11px] mt-2 p-2 rounded-lg leading-relaxed" style="background:rgba(180,83,42,0.1);">${wpH(w)}</p>`).join('')}
+        <div class="grid grid-cols-2 gap-2 mt-3">
+          <label class="block"><span class="block text-xs opacity-60 mb-1">實際金額</span><input id="wpAmt" type="number" inputmode="decimal" min="0" step="1" value="${wpH(st.amount)}" class="w-full px-3 py-2.5 rounded-lg text-base font-mono" style="${inputStyle}"></label>
+          <label class="block"><span class="block text-xs opacity-60 mb-1">購入日期</span><input id="wpDate" type="date" value="${wpH(st.date)}" class="w-full px-3 py-2.5 rounded-lg text-base" style="${inputStyle}"></label>
+        </div>
+        <p class="text-xs opacity-60 mt-2 mb-1">來源</p><div id="wpOrigin" class="flex gap-2"></div>
+        <p class="text-xs font-medium mt-4 mb-1">記帳</p>${seg('rec', st.rec, [['new', '新增'], ['link', '連結既有'], ['none', '不建立']])}
+        ${st.rec === 'new' ? `<div class="grid grid-cols-2 gap-2 mt-2"><label class="block"><span class="block text-xs opacity-60 mb-1">分期期數</span><input id="wpInst" type="number" min="1" step="1" value="${st.inst}" class="w-full px-3 py-2.5 rounded-lg text-base font-mono" style="${inputStyle}"></label><label class="block"><span class="block text-xs opacity-60 mb-1">利率 %</span><input id="wpRate" type="number" min="0" step="0.1" value="${st.rate}" class="w-full px-3 py-2.5 rounded-lg text-base font-mono" style="${inputStyle}"></label></div>` : ''}
+        ${st.rec === 'link' ? `${recSel ? `<p class="text-[11px] mt-2">已選：${wpH(recSel.name)}・${wpH(recSel.date)}・${fmtMoney(recSel.amount)}</p>` : ''}<input id="wpRecQ" type="search" placeholder="搜尋記帳名稱" value="${wpH(st.recQ)}" class="w-full mt-2 px-3 py-2.5 rounded-lg text-base" style="${inputStyle}"><div class="mt-1 space-y-1">${recList.map(r => `<button type="button" class="wpRecPick btn-press w-full text-left rounded-lg px-2.5 text-xs" data-id="${wpH(r.id)}" style="min-height:2.5rem;${st.recId === r.id ? 'background:var(--ink);color:var(--paper);' : 'background:rgba(15,27,45,0.05);'}">${wpH(r.name)}・${wpH(r.date)}・${fmtMoney(r.amount)}</button>`).join('') || '<p class="text-[11px] opacity-50">沒有符合的記帳（已連結其他願望的不列出）</p>'}</div>` : ''}
+        <p class="text-xs font-medium mt-4 mb-1">衣櫃</p>${seg('wd', st.wd, [['new', '新增'], ['link', '連結既有'], ['none', '不建立']])}
+        ${st.wd === 'new' ? `<div class="mt-2 rounded-lg p-2" style="background:rgba(15,27,45,0.04);"><p class="text-[11px] leading-relaxed"><b>會帶入</b>：名稱、品牌、類別、來源、喜愛度、備註${prev.carried.length ? '、' + wpH(prev.carried.join('、')) : ''}</p><p class="text-[11px] leading-relaxed mt-1"><b>之後到衣櫃補填</b>：${wpH(prev.later.join('、'))}</p></div>` : ''}
+        ${st.wd === 'link' ? `${wdSel ? `<p class="text-[11px] mt-2">已選：${wpH(wdSel.name)}（不會修改它的屬性）</p>` : ''}${st.dupId && !wdSel ? `<button type="button" class="wpWdPick btn-press w-full text-left rounded-lg px-2.5 text-xs mt-2" data-id="${wpH(st.dupId)}" style="min-height:2.5rem;background:rgba(201,162,39,0.2);">連結疑似同款：${wpH(dupName)}</button>` : ''}<input id="wpWdQ" type="search" placeholder="搜尋衣櫃單品" value="${wpH(st.wdQ)}" class="w-full mt-2 px-3 py-2.5 rounded-lg text-base" style="${inputStyle}"><div class="mt-1 space-y-1">${wdList.map(w => `<button type="button" class="wpWdPick btn-press w-full text-left rounded-lg px-2.5 text-xs" data-id="${wpH(w.id)}" style="min-height:2.5rem;${st.wdId === w.id ? 'background:var(--ink);color:var(--paper);' : 'background:rgba(15,27,45,0.05);'}">${wpH(w.name)}${itemStatus(w) === 'retired' ? '（已出清）' : ''}</button>`).join('')}</div>` : ''}
+        ${st.rec === 'none' && st.wd === 'none' ? '<p class="text-[11px] mt-3 opacity-70">只標記為已購買，不新增記帳或衣櫃。</p>' : ''}
+        <p id="wpMsg" class="text-[11px] mt-3 hidden" style="color:var(--rust);"></p>
+        <div class="flex gap-2 mt-4">
+          <button id="wpGo" type="button" class="btn-press flex-1 py-3 rounded-lg font-display tracking-wide text-sm" style="background:var(--sage);color:var(--ink);">確認購入</button>
+          <button id="wpCancel" type="button" class="btn-press px-4 py-3 rounded-lg font-display tracking-wide text-sm" style="background:rgba(15,27,45,0.08);color:var(--ink);">取消</button>
+        </div>
+        <p class="text-[10px] opacity-50 mt-2 leading-relaxed">按下確認後才會寫入。願望項目會保留在「已購買」，可以恢復；不會出清或刪除任何衣櫃單品。</p>`;
+      const keep = () => { const a = document.getElementById('wpAmt'), d = document.getElementById('wpDate'), i = document.getElementById('wpInst'), r = document.getElementById('wpRate'); if(a) st.amount = a.value; if(d) st.date = d.value; if(i) st.inst = i.value; if(r) st.rate = r.value; };
+      const originState = { value: st.origin };
+      renderOriginPicker('wpOrigin', originState);
+      document.getElementById('wpOrigin').addEventListener('click', () => { st.origin = originState.value; });
+      document.getElementById('wpClose').addEventListener('click', closeDetail);
+      document.getElementById('wpCancel').addEventListener('click', closeDetail);
+      detailModalContent.querySelectorAll('.wpSeg').forEach(b => b.addEventListener('click', () => { keep(); st.origin = originState.value; st[b.dataset.g] = b.dataset.k; st.reused = false; paint(); }));
+      const inst = document.getElementById('wpInst');
+      if(inst) inst.addEventListener('input', () => { const n = parseInt(inst.value); if(RATE_PRESETS.hasOwnProperty(n)) document.getElementById('wpRate').value = RATE_PRESETS[n]; });
+      const rq = document.getElementById('wpRecQ');
+      if(rq) rq.addEventListener('change', () => { keep(); st.origin = originState.value; st.recQ = rq.value; paint(); });
+      const wq = document.getElementById('wpWdQ');
+      if(wq) wq.addEventListener('change', () => { keep(); st.origin = originState.value; st.wdQ = wq.value; paint(); });
+      detailModalContent.querySelectorAll('.wpRecPick').forEach(b => b.addEventListener('click', () => { keep(); st.origin = originState.value; st.recId = b.dataset.id; paint(); }));
+      detailModalContent.querySelectorAll('.wpWdPick').forEach(b => b.addEventListener('click', () => { keep(); st.origin = originState.value; st.wdId = b.dataset.id; paint(); }));
+      document.getElementById('wpGo').addEventListener('click', (ev) => {
+        keep(); st.origin = originState.value;
+        const msg = document.getElementById('wpMsg');
+        const fail = t => { msg.textContent = t; msg.classList.remove('hidden'); };
+        if(st.rec === 'new' && !(parseFloat(st.amount) > 0)) return fail('新增記帳需要實際金額');
+        if(!/^\d{4}-\d{2}-\d{2}$/.test(st.date || '')) return fail('請填購入日期');
+        if(st.rec === 'link' && !st.recId) return fail('請選要連結的記帳');
+        if(st.wd === 'link' && !st.wdId) return fail('請選要連結的衣櫃單品');
+        ev.currentTarget.disabled = true;
+        const r = wpCommitPurchase(wish.id, st);
+        if(r.ok){ closeDetail(); showToast(`✓ 已標記「${wish.name}」為已購買`); if(r.wardrobeCreated) setTimeout(() => showToast('衣櫃已新增，可以到衣櫃補填其他欄位'), 1800); }
+        else { ev.currentTarget.disabled = false; fail(r.error || '寫入失敗，資料已還原'); }
+      });
+    };
+    paint();
+    detailModal.classList.remove('hidden');
+    detailModalContent.scrollTop = 0;
+  }
+  // 寫入（全部成功才算數；任何一步失敗就把三份資料還原成寫入前的狀態）
+  function wpCommitPurchase(wishId, st){
+    if(wpBusy) return { ok: false, error: '處理中' };
+    const wish = wishlist.find(w => w.id === wishId);
+    if(!wish) return { ok: false, error: '找不到這個願望項目' };
+    if(wpIsBought(wish)) return { ok: false, error: '這一項已經標記為已購買，不會重複建立' };
+    wpBusy = true;
+    const snap = { records: JSON.stringify(records), wardrobe: JSON.stringify(wardrobe), wishlist: JSON.stringify(wishlist) };
+    const dv0 = dataVersion;
+    let wdTouched = false;
+    try{
+      const amount = parseFloat(st.amount) || 0;
+      let recordId = '', wardrobeId = '', recordCreated = false, wardrobeCreated = false;
+      if(st.rec === 'new'){
+        const rec = { id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), name: wish.name, categories: [...categoriesOf(wish)], origin: st.origin, amount, date: st.date, installments: Math.max(parseInt(st.inst) || 1, 1), rate: parseFloat(st.rate) || 0, fromWishId: wish.id };
+        records.push(rec); recordId = rec.id; recordCreated = true;
+      }else if(st.rec === 'link'){
+        if(!records.some(r => r.id === st.recId)) throw new Error('要連結的記帳已不存在');
+        if(wpRecLinkedTo(st.recId)) throw new Error('這筆記帳已連結其他願望項目');
+        recordId = st.recId;
+      }
+      if(st.wd === 'new'){
+        const it = wpBuildWardrobeItem(wish, st);
+        if(recordId) it.linkedRecordId = recordId;   // 同一筆記帳可對應多件（沿用「同筆購入」）
+        wardrobe.push(it); wardrobeId = it.id; wardrobeCreated = true; wdTouched = true;
+      }else if(st.wd === 'link'){
+        const w = wardrobe.find(x => x.id === st.wdId);
+        if(!w) throw new Error('要連結的衣櫃單品已不存在');
+        if(wpWdLinkedTo(st.wdId)) throw new Error('這件衣櫃單品已連結其他願望項目');
+        wardrobeId = w.id;
+        // 只在原本沒有連結記帳時補上連結；不改其他屬性
+        if(recordId && !w.linkedRecordId && !wardrobe.some(x => x.linkedRecordId === recordId)){ w.linkedRecordId = recordId; if(!w.acquiredDate) w.acquiredDate = st.date; wdTouched = true; }
+      }
+      const purchase = { date: st.date, amount: amount || null, origin: st.origin, recordId, wardrobeId, recordCreated, wardrobeCreated, at: new Date().toISOString() };
+      wish.status = 'bought';
+      wish.purchase = purchase;
+      wish.purchaseLog = [...(wish.purchaseLog || []), { act: 'bought', ...purchase }];
+      // 已購買的移到陣列最後（未購買的優先順序不變）
+      wishlist = [...wishlist.filter(w => w.id !== wish.id), wish];
+      if(recordCreated) saveRecords(records);
+      if(wdTouched) saveWardrobe(wardrobe);   // 只有真的新增／修改衣櫃才觸發 dataVersion（沿用既有機制）
+      saveWishlist(wishlist);
+      wpBusy = false;
+      try{ if(recordCreated){ renderAllRecords(); renderMonth(); } if(wdTouched) renderWardrobe(); renderWishlist(); }catch(e){ console.error(e); }
+      return { ok: true, recordId, wardrobeId, recordCreated, wardrobeCreated };
+    }catch(e){
+      // 還原：記憶體與 localStorage 都回到寫入前
+      records = JSON.parse(snap.records); wardrobe = JSON.parse(snap.wardrobe); wishlist = JSON.parse(snap.wishlist);
+      dataVersion = dv0;   // 衣櫃沒有真的寫入成功，不讓探索池因此失效
+      try{ localStorage.setItem(STORAGE_KEY, snap.records); }catch(err){}
+      try{ localStorage.setItem(WARDROBE_STORAGE_KEY, snap.wardrobe); }catch(err){}
+      try{ localStorage.setItem(WISHLIST_STORAGE_KEY, snap.wishlist); }catch(err){}
+      wpBusy = false;
+      try{ renderWishlist(); }catch(err){}
+      return { ok: false, error: (e && e.message && !/quota|setItem|storage/i.test(e.message) ? e.message : '儲存失敗（可能是空間不足），資料已還原') };
+    }
+  }
+  // 恢復未購買：只改願望狀態；已建立的記帳與衣櫃單品不刪除（需要的話自己刪）
+  function wpRestore(id){
+    const wish = wishlist.find(w => w.id === id);
+    if(!wish || !wpIsBought(wish)) return false;
+    const p = wish.purchase || {};
+    const linked = [p.recordId && records.some(r => r.id === p.recordId) ? '記帳紀錄' : '', p.wardrobeId && wardrobe.some(w => w.id === p.wardrobeId) ? '衣櫃單品' : ''].filter(Boolean);
+    if(!confirm(`把「${wish.name}」恢復為未購買？${linked.length ? `\n已建立的${linked.join('和')}不會被刪除；之後再按已購買時會預設連結它們，不會重複建立。` : ''}`)) return false;
+    delete wish.status; delete wish.purchase;
+    wish.purchaseLog = [...(wish.purchaseLog || []), { act: 'restored', at: new Date().toISOString() }];
+    // 回到未購買清單的最後
+    const active = wishlist.filter(w => !wpIsBought(w) && w.id !== wish.id), bought = wishlist.filter(wpIsBought);
+    wishlist = [...active, wish, ...bought];
+    saveWishlist(wishlist);
+    renderWishlist();
+    showToast('已恢復為未購買');
+    return true;
+  }
+  // 已購買清單（可查看關聯、恢復、刪除）
+  function wpBoughtHtml(){
+    const list = wpBought();
+    if(!list.length) return '';
+    const st = (id, arr, kind) => { if(!id) return '未建立'; const x = arr.find(r => r.id === id); if(!x) return '已刪除（關聯保留）'; return kind === 'wd' && itemStatus(x) === 'retired' ? '已出清' : '✓'; };
+    return `<details id="wpBoughtSec" class="mt-4 rounded-lg" style="background:rgba(244,239,227,0.04);"><summary class="px-4 py-3 text-xs font-display tracking-widest cursor-pointer" style="color:rgba(244,239,227,0.6);min-height:44px;">已購買（${list.length}）</summary><div class="px-2 pb-3 space-y-2">` +
+      list.map(w => { const p = w.purchase || {}; return `<div class="tag-card p-3"><p class="text-sm font-semibold truncate">${wpH(w.name)}</p>
+        <p class="text-[11px] opacity-70 mt-0.5">購入 ${wpH(p.date || '')}${p.amount ? '・實際 ' + fmtMoney(p.amount) : ''}${w.price ? '・預估 ' + fmtMoney(w.price) : ''}</p>
+        <p class="text-[11px] opacity-70">記帳：${st(p.recordId, records, 'rec')}・衣櫃：${st(p.wardrobeId, wardrobe, 'wd')}</p>
+        <div class="flex gap-2 mt-2">${p.wardrobeId && wardrobe.some(x => x.id === p.wardrobeId) ? `<button type="button" class="wpOpenWd btn-press px-3 rounded-lg text-xs" data-id="${wpH(p.wardrobeId)}" style="background:rgba(15,27,45,0.08);min-height:2.5rem;">看衣櫃單品</button>` : ''}<button type="button" class="wpRestoreBtn btn-press px-3 rounded-lg text-xs" data-id="${wpH(w.id)}" style="background:rgba(201,162,39,0.2);color:#8a6d10;min-height:2.5rem;">恢復未購買</button><button type="button" class="delWishBtn btn-press px-3 rounded-lg text-xs" data-id="${wpH(w.id)}" style="background:rgba(180,83,42,0.18);color:var(--rust);min-height:2.5rem;">刪除</button></div></div>`; }).join('') + `</div></details>`;
+  }
+
   function scoreColorFor(v){ return v >= 70 ? 'var(--sage)' : v >= 40 ? '#8a6d10' : 'var(--rust)'; }
   function wishlistScoreHtml(item, res, compact){
     const stars = item.rating
@@ -6564,8 +7138,16 @@
   }
 
   let wishlistSortByScore = false;
+  let wishlistGroupByPurpose = false;   // v5.20：依目的分組（只影響顯示，和舊版評分排序互斥）
+  let wpBoughtOpen = false;
   document.getElementById('wishlistSortToggle').addEventListener('click', ()=>{
     wishlistSortByScore = !wishlistSortByScore;
+    if(wishlistSortByScore) wishlistGroupByPurpose = false;
+    renderWishlist();
+  });
+  document.getElementById('wishlistGroupToggle').addEventListener('click', ()=>{
+    wishlistGroupByPurpose = !wishlistGroupByPurpose;
+    if(wishlistGroupByPurpose) wishlistSortByScore = false;
     renderWishlist();
   });
 
@@ -11909,7 +12491,7 @@
   let compatStyle = null;
   const outfitSecOpen = new Set();   // 搭配設定裡展開中的區塊（重畫時保留）
   // 版本標記：確認手機上開的是不是最新版（每次改版更新）
-  const APP_VERSION = '2026-12-13 v5.19（配色研究）';
+  const APP_VERSION = '2026-12-13 v5.20-beta（購買決策）';
   const ACCENT_MODE_INFO = {
     free: { label: '自由搭配', desc: '不限制次數，配色檢查通過就可以用（預設）' },
     none: { label: '不使用亮色點綴', desc: '內搭、襪子、帽子、包包只用黑白灰或呼應這套已有的顏色' },
@@ -13572,6 +14154,7 @@
   initOutfitPage();
   initInspPane();
   renderScoreSettings();
+  wpMountPurpose('wPurposeBox', wPurpose);   // v5.20
   renderWishlist();
   renderWardrobe();
   renderWearLogView();
