@@ -555,6 +555,7 @@
         <p id="wishlistSelectedTotal" class="font-mono font-bold text-2xl">$0</p>
         <p id="wishlistSelectedCount" class="text-xs opacity-60 mt-1">已選 0 項</p>
         <p id="wishlistBudgetInfo" class="text-[11px] opacity-60 mt-2 leading-relaxed"></p>
+        <button id="psCompareBtn" type="button" class="btn-press w-full mt-3 py-2 rounded-lg text-xs font-display tracking-wide" style="background:rgba(15,27,45,0.08); color:var(--ink); min-height:2.75rem;">🧪 平行比較所選（2～4 件）</button>
       </div>
     </section>
 
@@ -2857,6 +2858,7 @@
     document.getElementById('wishlistBudgetInfo').textContent = `參考：本月應繳 ${fmtMoney(computeThisMonthTotal())}・剩餘未繳分期 ${fmtMoney(computeRemainingBalance())}（預估價合計只是參考，和單品價值分開看）`;
   }
 
+  document.getElementById('psCompareBtn').addEventListener('click', ()=> openPsCompare(wishlist.filter(w => wishlistSelectedIds.has(w.id)).map(w => w.id)));
   document.getElementById('wishlistSelectModeToggle').addEventListener('click', ()=>{
     wishlistSelectMode = !wishlistSelectMode;
     wishlistSelectedIds.clear();
@@ -2939,7 +2941,8 @@
           ${(isFirst || wishlistSortByScore || wishlistGroupByPurpose) ? '' : `<button data-id="${item.id}" data-act="top" class="moveWishBtn btn-press px-3 py-2 rounded-lg text-xs font-display tracking-wide" style="background:rgba(15,27,45,0.08); color:var(--ink);">置頂</button>`}
           <button data-id="${item.id}" class="editWishBtn btn-press px-3 py-2 rounded-lg text-xs font-display tracking-wide" style="background:rgba(201,162,39,0.2); color:#8a6d10;">✏️ 編輯</button>
           <button data-id="${item.id}" class="delWishBtn btn-press px-3 py-2 rounded-lg text-xs font-display tracking-wide" style="background:rgba(180,83,42,0.18); color:var(--rust);">刪除</button>
-        </div>`}
+        </div>
+        <button data-id="${item.id}" class="psSimBtn btn-press w-full mt-2 py-2 rounded-lg text-xs font-display tracking-wide" style="background:rgba(15,27,45,0.07); color:var(--ink); min-height:2.75rem;">🧪 購入前模擬穿搭</button>`}
       `;
       wrap.appendChild(card);
     });
@@ -2966,6 +2969,9 @@
     });
     wrap.querySelectorAll('.delWishBtn').forEach(btn=>{
       btn.addEventListener('click', ()=> deleteWishlistItem(btn.dataset.id));
+    });
+    wrap.querySelectorAll('.psSimBtn').forEach(btn=>{
+      btn.addEventListener('click', ()=> openPsSim(btn.dataset.id));
     });
     wrap.querySelectorAll('.selChkWish').forEach(chk=>{
       chk.addEventListener('change', ()=>{
@@ -4077,12 +4083,16 @@
   }
 
   // 加入／編輯單品（共用同一個表單）
-  function openWardrobeForm(itemId){
+  function openWardrobeForm(itemId, opt){
     const existing = itemId ? wardrobe.find(w => w.id === itemId) : null;
+    // v5.21：複製單品＝新增表單＋預先帶入來源資料（整份深拷貝，改新單品不會動到原單品）；
+    // 不帶入：ID、購入日期／價格／來源、喜愛度、穿著頻率、套裝與不能同搭關聯、記帳與願望連結、出清狀態、拆分來源
+    const copySrc = !existing && opt && opt.copyFrom ? wardrobe.find(w => w.id === opt.copyFrom) || null : null;
+    const seed = existing || (copySrc ? JSON.parse(JSON.stringify(copySrc)) : null);
     const sel = {
-      categories: existing && existing.categories && existing.categories.length ? [...existing.categories] : ['其他'],
+      categories: seed && seed.categories && seed.categories.length ? [...seed.categories] : ['其他'],
     };
-    const attr = attrStateFromItem(existing);
+    const attr = attrStateFromItem(seed);
     const origin = { value: existing && existing.origin === 'import' ? 'import' : 'local' };
     const rating = { value: existing ? (existing.rating || 0) : 0 };
     const inputStyle = 'background:#fff;color:var(--ink);border:1px solid rgba(15,27,45,0.15);';
@@ -4091,17 +4101,18 @@
 
     detailModalContent.innerHTML = `
       <div class="tag-hole"></div>
-      <p class="font-display text-xs tracking-widest mb-3" style="color:var(--rust);">${existing ? '編輯單品' : '加入單品到衣櫃'}</p>
+      <p class="font-display text-xs tracking-widest mb-3" style="color:var(--rust);">${existing ? '編輯單品' : copySrc ? '複製單品（新增一件）' : '加入單品到衣櫃'}</p>
+      ${copySrc ? `<p id="wdCopyHint" class="text-[11px] leading-relaxed rounded-lg px-3 py-2 mb-3" style="background:rgba(201,162,39,0.14);color:#8a6d10;">已帶入「${escapeHtml(copySrc.name)}」的資料，可以改任何欄位（例如顏色）；按「儲存」才會新增，取消不會有任何改動。不會複製：喜愛度、購入日期與價格、購買來源、穿著紀錄與頻率、套裝、不能一起搭、記帳與願望連結、出清狀態。</p>` : ''}
       <!-- 基本資料：一直展開 -->
       <div class="space-y-3 text-sm pb-3">
         <div>
           <label class="block text-xs opacity-60 mb-1">品名</label>
-          <input id="wdName" type="text" value="${escapeHtml(existing ? existing.name : '')}" placeholder="例如：DAIWA 防風外套" class="w-full px-3 py-2 rounded-lg text-sm" style="${inputStyle}">
+          <input id="wdName" type="text" value="${escapeHtml(seed ? seed.name : '')}" placeholder="例如：DAIWA 防風外套" class="w-full px-3 py-2 rounded-lg text-sm" style="${inputStyle}">
         </div>
         <div class="grid grid-cols-2 gap-2">
           <div>
             <label class="block text-xs opacity-60 mb-1">品牌（選填）</label>
-            <input id="wdBrand" type="text" value="${escapeHtml(existing ? (existing.brand || '') : '')}" placeholder="例如：DAIWA" class="w-full px-3 py-2 rounded-lg text-sm" style="${inputStyle}">
+            <input id="wdBrand" type="text" value="${escapeHtml(seed ? (seed.brand || '') : '')}" placeholder="例如：DAIWA" class="w-full px-3 py-2 rounded-lg text-sm" style="${inputStyle}">
           </div>
           <div>
             <label class="block text-xs opacity-60 mb-1">購買來源</label>
@@ -4156,7 +4167,7 @@
           </div>
           <div>
             <label class="block text-xs opacity-60 mb-1">備註（選填）</label>
-            <input id="wdNote" type="text" value="${escapeHtml(existing ? (existing.note || '') : '')}" placeholder="例如：尺寸 M、常穿" class="w-full px-3 py-2 rounded-lg text-sm" style="${inputStyle}">
+            <input id="wdNote" type="text" value="${escapeHtml(seed ? (seed.note || '') : '')}" placeholder="例如：尺寸 M、常穿" class="w-full px-3 py-2 rounded-lg text-sm" style="${inputStyle}">
           </div>
           <div>
             <label class="block text-xs opacity-60 mb-1">狀態（賣掉、送人、不穿了，請選「已出清」）</label>
@@ -4195,7 +4206,7 @@
       paintSuitName();
     }
     // 拼接：只有上衣／外套顯示
-    const exSp = spliceOf(existing);
+    const exSp = spliceOf(seed);
     const spl = { part: exSp ? [exSp.part] : [], color: exSp && exSp.color ? [exSp.color] : [], pattern: exSp && exSp.pattern ? [exSp.pattern] : [] };
     function spliceAllowed(){ return ['top', 'outer'].includes(slotOfCategories(sel.categories)); }
     function paintSplice(){
@@ -4248,7 +4259,7 @@
     const otherSec = document.getElementById('wdOtherSec');
     ['click', 'change', 'input'].forEach(ev => otherSec.addEventListener(ev, ()=> setTimeout(paintOtherSum, 0)));
     // 尺寸：依部位顯示上身或下身的項目；換類別時已填的數字先留著（同名的「衣長／褲長」共用 len）
-    const sizeState = existing && existing.size ? { ...existing.size } : {};
+    const sizeState = seed && seed.size ? { ...seed.size } : {};
     const sizeGroup = () => kindOfCategories(sel.categories) === 'apparel' ? sizeGroupOfSlot(slotOfCategories(sel.categories)) : null;
     function paintSizeSum(){
       const g = sizeGroup();
@@ -4296,7 +4307,7 @@
       // 狀態；保暖度／機能如果被你改過，就不再標示「建議」
       const stSel = document.getElementById('wdStatus').value;
       data.status = stSel === 'retired' ? 'retired' : undefined;
-      const prevAttr = existing || {};
+      const prevAttr = existing || seed || {};   // 複製：保暖度／機能的「建議」標記跟著來源，改過就拿掉
       let auto = Array.isArray(prevAttr.autoFields) ? [...prevAttr.autoFields] : [];
       if((data.warmth || 0) !== (prevAttr.warmth || 0)) auto = auto.filter(x => x !== 'warmth');
       if(JSON.stringify(data.functions || []) !== JSON.stringify(prevAttr.functions || [])) auto = auto.filter(x => x !== 'functions');
@@ -4314,7 +4325,7 @@
           ...data,
           addedDate: todayStr(),
         });
-        showToast(`✓ 已加入衣櫃「${name}」`);
+        showToast(copySrc ? `✓ 已複製成新單品「${name}」` : `✓ 已加入衣櫃「${name}」`);
       }
       // 套裝：非衣物一律解除；否則依選單設定（雙方同步）
       const suitTo = kindOfCategories(data.categories) === 'apparel' ? suitState.id : '';
@@ -4340,6 +4351,7 @@
         const cg = silGroupOf(savedIt);
         if(attr.cinch && attr.cinch[0] === 'yes' && itemKind(savedIt) === 'apparel' && (cg === 'upper' || cg === 'lower')) savedIt.cinchable = true;
         else delete savedIt.cinchable;
+        if(copySrc && copySrc.cinchChecked && savedIt.cinchable) savedIt.cinchChecked = true;   // 來源已確認過收束＝複製品也確認過
         // 穿著頻率：只有鞋子會存；沒設定就不寫這個欄位
         if(kindOfCategories(data.categories) === 'shoes' && freq.v !== null) savedIt.wearFreq = freq.v;
         else delete savedIt.wearFreq;
@@ -4934,11 +4946,13 @@
         ${wardrobeSelectMode ? '' : (itemStatus(it) === 'retired' ? `
         <div class="flex gap-2 mt-3">
           <button data-id="${it.id}" class="editWdBtn btn-press flex-1 py-2 rounded-lg text-xs font-display tracking-wide" style="background:rgba(201,162,39,0.2); color:#8a6d10;">✏️ 編輯</button>
+          <button data-id="${it.id}" class="copyWdBtn btn-press px-3 py-2 rounded-lg text-xs font-display tracking-wide" style="background:rgba(15,27,45,0.08); color:var(--ink);">📄 複製</button>
           <button data-id="${it.id}" class="restoreWdBtn btn-press flex-1 py-2 rounded-lg text-xs font-display tracking-wide" style="background:rgba(107,138,92,0.25); color:var(--ink);">↩ 放回衣櫃</button>
           <button data-id="${it.id}" class="delWdBtn btn-press px-3 py-2 rounded-lg text-xs font-display tracking-wide" style="background:rgba(180,83,42,0.18); color:var(--rust);">刪除</button>
         </div>` : `
         <div class="flex gap-2 mt-3">
           <button data-id="${it.id}" class="editWdBtn btn-press flex-1 py-2 rounded-lg text-xs font-display tracking-wide" style="background:rgba(201,162,39,0.2); color:#8a6d10;">✏️ 編輯</button>
+          <button data-id="${it.id}" class="copyWdBtn btn-press px-3 py-2 rounded-lg text-xs font-display tracking-wide" style="background:rgba(15,27,45,0.08); color:var(--ink);">📄 複製</button>
           <button data-id="${it.id}" class="splitWdBtn btn-press px-3 py-2 rounded-lg text-xs font-display tracking-wide" style="background:rgba(15,27,45,0.08); color:var(--ink);">✂️ 拆分</button>
         </div>
         <div class="flex gap-2 mt-2">
@@ -4977,6 +4991,7 @@
   // 單品卡片上的按鈕（編輯、拆分、出清、放回、刪除）；inModal = 在單品詳細視窗裡
   function bindWardrobeCardButtons(root, inModal){
     root.querySelectorAll('.editWdBtn').forEach(btn => btn.addEventListener('click', ()=> openWardrobeForm(btn.dataset.id)));
+    root.querySelectorAll('.copyWdBtn').forEach(btn => btn.addEventListener('click', ()=> openWardrobeForm(null, { copyFrom: btn.dataset.id })));
     root.querySelectorAll('.delWdBtn').forEach(btn => btn.addEventListener('click', ()=>{
       deleteWardrobeItem(btn.dataset.id);
       if(inModal && !wardrobe.some(w => w.id === btn.dataset.id)) closeDetail();
@@ -7051,6 +7066,558 @@
         <div class="flex gap-2 mt-2">${p.wardrobeId && wardrobe.some(x => x.id === p.wardrobeId) ? `<button type="button" class="wpOpenWd btn-press px-3 rounded-lg text-xs" data-id="${wpH(p.wardrobeId)}" style="background:rgba(15,27,45,0.08);min-height:2.5rem;">看衣櫃單品</button>` : ''}<button type="button" class="wpRestoreBtn btn-press px-3 rounded-lg text-xs" data-id="${wpH(w.id)}" style="background:rgba(201,162,39,0.2);color:#8a6d10;min-height:2.5rem;">恢復未購買</button><button type="button" class="delWishBtn btn-press px-3 rounded-lg text-xs" data-id="${wpH(w.id)}" style="background:rgba(180,83,42,0.18);color:var(--rust);min-height:2.5rem;">刪除</button></div></div>`; }).join('') + `</div></details>`;
   }
 
+  // ===== v5.21-beta 購入前穿搭模擬與衣櫃增益分析（ps*）=====
+  // 資料安全原則：
+  //  ・願望單品只透過 generateOutfits(…, { sim }) 這一次呼叫傳入成「虛擬單品」，不放進全域 wardrobe
+  //  ・不改 outfitSettings、outfitState、exploreState、dataVersion，不寫 localStorage；模擬池、抽選狀態、結果都只在 psCur（記憶體）
+  //  ・模擬卡片沒有「穿這套／收藏／評分」操作；關閉面板、切換、重跑時舊的執行自動作廢
+  //  ・資料不足不補值：只在使用者確認後，用引擎原本的預設值做「研究參考」，並限制增益結論
+  const PS_TEMPS = [8, 16, 22, 28];
+  const PS_SUB_N = 30;                 // 替代比較每個氣溫比較幾套
+  const PS_CORE_SLOTS = ['top', 'outer', 'bottom', 'shoes'];
+  const PS_ROLE_N = { base: '上衣', mid: '中層', outer: '外層', bottom: '下身', shoes: '鞋' };
+  const PS_FLAGS = ['下雨', '風大', '日曬強'];
+  let psCur = null;                    // 目前面板（單件模擬或平行比較）
+  let psSeq = 0;                       // 執行序號：舊的執行看到序號變了就停
+  const psBaseCache = new Map();       // 同氣溫基準（現有衣櫃、不鎖定）；key 含 dataVersion，資料一變就失效
+  const psR1 = n => Math.round(n * 10) / 10;
+  const psH = s => escapeHtml(String(s == null ? '' : s));
+  const psDist = arr => { const m = {}; arr.forEach(k => { m[k] = (m[k] || 0) + 1; }); return Object.entries(m).sort((a, b) => b[1] - a[1]); };
+  const psQ = (arr, p) => { if(!arr.length) return null; const s = [...arr].sort((a, b) => a - b); return psR1(s[Math.min(s.length - 1, Math.floor(p * (s.length - 1)))]); };
+  const psMainCol = it => ((it && it.colors) || [])[0] || '?';
+  const psStruct = p => p.outer && p.mid ? '三層（外＋中）' : p.outer ? '兩層（外層）' : p.mid ? '兩層（中層）' : '單層';
+  const psPalette = p => CORE_ROLES.filter(r => p[r]).map(r => psMainCol(p[r])).filter((c, i, a) => a.indexOf(c) === i).sort().join('＋');
+  // 視覺簽名：主色＋量感＋輪廓＋衣長＋鞋型份量＋類別；把看起來一樣的搭配合併，避免只因 ID 不同就算新造型
+  const psSigOf = it => !it ? '' : [psMainCol(it), it.fit || '', it.outline || '', it.garmentLen || '', it.shoeVolume || '', categoriesOf(it).filter(c => ['短袖Tee', '長袖Tee', '襯衫', '短褲', '長褲', '外套'].includes(c)).sort().join('+')].join('/');
+  // 類別（袖長／褲長／鞋型）：選替代品時同類別優先，避免拿長袖替代短袖
+  const psCatOf = it => categoriesOf(it).filter(c => ['短袖Tee', '長袖Tee', '襯衫', 'Polo衫', '背心', '短褲', '長褲', '外套'].includes(c)).sort().join('+') || (itemKind(it) === 'shoes' ? (it.types || [])[0] || '' : '');
+  const psVisKey = p => CORE_ROLES.filter(r => p[r] && !p[r].virtual).map(r => `${r}:${psSigOf(p[r])}`).join('|');
+  // 輪廓：用顯示名稱（含「上下皆寬（下身較寬）」這類量感區分），比引擎多樣性分類鍵更細
+  const psSil = pr => (pr && silLabelOf(pr)) || '未判定';
+  const psHasV = (o, vId) => Object.values(o.parts).some(x => x && x.id === vId);
+  const psRoleOfV = (parts, vId) => CORE_ROLES.find(r => parts[r] && parts[r].id === vId) || null;
+
+  // ---- 支援範圍：只模擬核心部位（上衣、外層、下身、鞋）；包、帽、飾品、襪、內著本版不支援 ----
+  function psSupport(wish){
+    const kind = itemKind(wish), slot = slotOf(wish);
+    if(kind === 'shoes' || (kind === 'apparel' && PS_CORE_SLOTS.includes(slot))) return { ok: true };
+    if(kind === 'apparel' && wishPartOf(wish).inferred) return { ok: false, why: '這件沒有設定部位（類別），自動搭配不知道它是上衣、外套還是下身。請先在願望清單編輯補上類別再模擬。' };
+    return { ok: false, why: '本版只模擬上衣、外套、下身和鞋；包、帽、飾品、襪子和內著還不支援。' };
+  }
+  // ---- 虛擬單品：沿用 v5.20 轉移用的共用屬性（深拷貝）；獨立 ID 與 _wishSim 標記（不用 .virtual，那是衣櫃外建議的內搭／襪子）----
+  function psMakeVirtual(wish){
+    const it = wpBuildWardrobeItem(wish, { origin: wish.origin === 'import' ? 'import' : 'local', date: todayStr() });
+    it.id = 'SIMV_' + wish.id;
+    it._wishSim = true;
+    it.name = wish.name || '（未命名願望）';
+    delete it.linkedRecordId; delete it.suitWith; delete it.noPair;
+    return it;
+  }
+  // ---- 資料信心：依各分析分開判斷；不自動補寫任何屬性 ----
+  function psConf(it){
+    const kind = itemKind(it), slot = slotOf(it);
+    const miss = [];
+    const hasSize = !!(it.size && typeof it.size === 'object' && Object.keys(it.size).length);
+    if(kind === 'shoes'){ if(!it.shoeVolume) miss.push('鞋型份量'); }
+    else{
+      if(!it.warmth) miss.push('保暖度');
+      if(!it.fit) miss.push('量感（寬鬆程度）');
+      if(!it.outline) miss.push('輪廓');
+      if(['top', 'outer'].includes(slot) && !(it.layers || []).length) miss.push('層次');
+    }
+    const defaults = [];
+    if(kind !== 'shoes'){
+      if(!it.warmth) defaults.push(`保暖度用引擎預設 ${itemWarmth(it)}`);
+      if(['top', 'outer'].includes(slot) && !(it.layers || []).length) defaults.push(`層次用預設「${layersOf(it).map(l => LAYER_LABELS[l]).join('、')}」`);
+      if(!it.fit || !it.outline) defaults.push('量感／輪廓沒有資料，輪廓判定可能是「未判定」或依類別推估');
+    }
+    return {
+      kind, miss, defaults,
+      temp: kind === 'shoes' ? null : !!it.warmth,                    // 可否下氣溫增益結論
+      sil: kind === 'shoes' ? !!it.shoeVolume : !!(it.fit && it.outline),   // 可否下輪廓（鞋：鞋型份量）結論
+      size: kind === 'shoes' ? null : hasSize,                        // 物理疊穿判斷有沒有實測尺寸
+      quality: miss.length < 2,                                       // 多項關鍵資料缺失：可預覽，不給品質增益結論
+      level: !miss.length ? '完整' : miss.length === 1 ? '部分缺漏' : '多項缺漏',
+    };
+  }
+  function psConfHtml(c, compact, who){
+    const col = !c.miss.length ? 'var(--sage)' : c.quality ? '#8a6d10' : 'var(--rust)';
+    const lim = [];
+    if(c.temp === false) lim.push('缺保暖度：不提供可靠的氣溫增益結論');
+    if(c.sil === false) lim.push(c.kind === 'shoes' ? '缺鞋型份量：鞋與褲口相容性分析有限制' : '缺量感或輪廓：不提供輪廓增益結論');
+    if(c.size === false) lim.push('沒有實測尺寸：物理疊穿只能用類別與層次判斷');
+    if(!c.quality) lim.push('多項關鍵資料缺失：可以預覽搭配，但不提供品質增益結論');
+    return `<div class="psConf rounded-lg px-3 py-2 text-[11px] leading-relaxed" style="background:rgba(15,27,45,0.05);">
+      <p><b style="color:${col};">${who || ''}資料信心：${c.level}</b>${c.miss.length ? `（缺：${psH(c.miss.join('、'))}）` : ''}</p>
+      ${compact ? '' : lim.map(x => `<p class="opacity-75">・${psH(x)}</p>`).join('')}
+      ${!compact && c.defaults.length ? `<p class="opacity-60 mt-1">研究參考模式會用：${psH(c.defaults.join('；'))}（只在模擬裡用，不會寫回願望或衣櫃）</p>` : ''}
+    </div>`;
+  }
+
+  // ---- 執行一次產生（和探索式推薦同一條管線：完整配置前 N 名 → 分類 → A15 合格池）；分批執行、可取消 ----
+  function psCancelled(seq){ return seq !== psSeq; }
+  function psGen(state, simItems, seq, onStep){
+    return new Promise((resolve, reject) => {
+      let res;
+      try{ res = generateOutfits(state, 9, null, { job: true, preTop: EXPLORE_CFG.cap, sim: { items: simItems, noCool: true } }); }
+      catch(e){ reject(e); return; }
+      if(!res.job){ resolve({ res, built: [], n: 0 }); return; }
+      const N = res.job.n; let i = 0;
+      const step = () => {
+        if(psCancelled(seq)){ reject({ cancelled: true }); return; }
+        try{ const end = Math.min(N, i + EXPLORE_CFG.chunk); for(; i < end; i++) res.job.step(i); }
+        catch(e){ reject(e); return; }
+        if(onStep) onStep(i, N);
+        if(i < N){ setTimeout(step, 0); return; }
+        let built;
+        try{ built = res.job.finish(); }catch(e){ reject(e); return; }
+        resolve({ res, built, n: N });
+      };
+      setTimeout(step, 0);
+    });
+  }
+  function psState(T, flags, lockId){
+    return { ...defaultOutfitState(), temp: T, tempHigh: T, flags: [...(flags || [])], locked: lockId ? [lockId] : [], inner: 'always' };
+  }
+  // 合格池：只留含虛擬單品的搭配（保險）；天氣嚴格合格與需放寬的分開
+  function psPools(g, vId){
+    const ctx = g.res.ctx, lockedIds = g.res.lockedIds || new Set();
+    const own = vId ? g.built.filter(o => psHasV(o, vId)) : g.built;
+    own.forEach(o => exploreClassify(o, ctx, lockedIds));
+    const strictL = own.filter(o => o._ex.wx === 'strict' && o._ex.style !== 'relaxed');
+    const relaxL = own.filter(o => !(o._ex.wx === 'strict' && o._ex.style !== 'relaxed'));
+    const main = explorePoolOf(strictL), relaxed = explorePoolOf(relaxL);
+    return { ctx, lockedIds, own, dropped: g.built.length - own.length, strictL, relaxL, main, relaxed, capHit: g.n >= EXPLORE_CFG.cap, n: g.n };
+  }
+  function psStats(kept, vId){
+    const others = new Set(), byRole = { base: new Set(), mid: new Set(), outer: new Set(), bottom: new Set(), shoes: new Set() };
+    kept.forEach(o => CORE_ROLES.forEach(r => { const x = o.parts[r]; if(x && x.id !== vId && !x.virtual){ others.add(x.id); byRole[r].add(x.id); } }));
+    const totals = kept.map(o => o.total);
+    return {
+      kept: kept.length, others: others.size, byRole: Object.fromEntries(Object.entries(byRole).map(([k, s]) => [k, s.size])),
+      vRole: psDist(kept.map(o => psRoleOfV(o.parts, vId) || '?')),
+      max: totals.length ? psR1(Math.max(...totals)) : null, p50: psQ(totals, 0.5), p10: psQ(totals, 0.1),
+      structs: psDist(kept.map(o => psStruct(o.parts))), sils: psDist(kept.map(o => psSil(o.s && o.s.pr))), pals: psDist(kept.map(o => psPalette(o.parts))),
+      visKeys: new Set(kept.map(o => psVisKey(o.parts))), coreKeys: new Set(kept.map(o => exploreKeyOf(o.parts))),
+      botOut: kept.length && vId && kept[0].parts.shoes && kept[0].parts.shoes.id === vId ? psDist(kept.map(o => o.parts.bottom ? `${o.parts.bottom.outline || '輪廓未填'}${categoriesOf(o.parts.bottom).includes('短褲') ? '（短褲）' : ''}` : '—')) : null,
+    };
+  }
+  // 同氣溫基準：現有衣櫃、不鎖定、相同容量與條件（說明各願望 A15 的最高分基準不同）
+  async function psBaseline(T, flags, seq, onStep){
+    const key = JSON.stringify([dataVersion, T, flags, EXPLORE_CFG.cap, EXPLORE_CFG.relFloor]);
+    if(psBaseCache.has(key)) return psBaseCache.get(key);
+    const g = await psGen(psState(T, flags, null), [], seq, onStep);
+    const pl = psPools(g, null);
+    const kept = pl.main.zones.flat();
+    const totals = kept.map(o => o.total);
+    const b = { kept: kept.length, capHit: pl.capHit, max: totals.length ? psR1(Math.max(...totals)) : null, p50: psQ(totals, 0.5), floor: pl.main.info.floor != null ? psR1(pl.main.info.floor) : null };
+    psBaseCache.set(key, b);
+    return b;
+  }
+  // 代表樣本：高、中、基本三區各取 10 套，同區先挑輪廓＋層次組合還沒出現過的（不是只取最高分 30 套）
+  function psSample(zones, n, mode){
+    if(mode === 'top') return zones.flat().sort((a, b) => b.total - a.total).slice(0, n);
+    const per = Math.ceil(n / 3), out = [], seen = new Set();
+    const pickFrom = (z, k) => {
+      const z2 = [...z].sort((a, b) => b.total - a.total), got = [];
+      const key = o => (psSil(o.s && o.s.pr)) + '｜' + psStruct(o.parts);
+      z2.filter(o => !seen.has(key(o))).forEach(o => { if(got.length < k && !seen.has(key(o))){ seen.add(key(o)); got.push(o); } });
+      z2.forEach(o => { if(got.length < k && !got.includes(o)) got.push(o); });
+      return got;
+    };
+    zones.forEach(z => out.push(...pickFrom(z, per)));
+    if(out.length < n){ zones.flat().sort((a, b) => b.total - a.total).forEach(o => { if(out.length < n && !out.includes(o)) out.push(o); }); }
+    return out.slice(0, n);
+  }
+
+  // ---- 替代候選：指定的替換／升級對象 → v5.18 疑似同款 → 同部位、能擔任同一角色、保暖度差 ≤1、外觀簽名相同、視覺與用途相似 ----
+  function psSubCands(wish, v, mainRole){
+    const kind = itemKind(v), slot = slotOf(v);
+    const sameSlot = w => kind === 'shoes' ? slotOf(w) === 'shoes' : (slot === 'top' || slot === 'outer') ? ['top', 'outer'].includes(slotOf(w)) : slotOf(w) === slot;
+    const pool = ownedItems().filter(w => itemStatus(w) === 'available' && itemKind(w) === kind && sameSlot(w));
+    const canRole = w => mainRole === 'base' ? isMainTopItem(w) : (mainRole === 'mid' || mainRole === 'outer') ? layersOf(w).includes(mainRole) : true;
+    let dupId = null; try{ const s = wishSimilarity(wish); if(s && s.dup) dupId = s.dup.w.id; }catch(e){}
+    const tgt = wpPurposeOf(wish).target;
+    const vw = v.warmth ? itemWarmth(v) : null;
+    const rows = pool.map(w => {
+      let s = null; try{ s = wishPairSim(v, w); }catch(e){}
+      const wd = vw != null ? Math.abs(itemWarmth(w) - vw) : null;
+      return { w, vis: s && s.vis != null ? s.vis : null, use: s && s.use != null ? s.use : null, role: canRole(w), wd, same: psSigOf(w) === psSigOf(v), cat: psCatOf(w) === psCatOf(v), isTgt: w.id === tgt, isDup: w.id === dupId };
+    });
+    const rank = r => [r.isTgt ? 1 : 0, r.isDup ? 1 : 0, r.role ? 1 : 0, r.wd == null || r.wd <= 1 ? 1 : 0, r.same ? 1 : 0, r.cat ? 1 : 0, r.vis == null ? -1 : r.vis, r.use == null ? -1 : r.use];
+    rows.sort((a, b) => { const x = rank(a), y = rank(b); for(let i = 0; i < x.length; i++) if(x[i] !== y[i]) return y[i] - x[i]; return 0; });
+    rows.forEach(r => {
+      const why = [];
+      if(r.isTgt) why.push('你指定的替換／升級對象');
+      if(r.isDup) why.push('v5.18 疑似同款（請自行確認）');
+      why.push(r.role ? `能擔任「${PS_ROLE_N[mainRole] || mainRole}」` : `不能擔任「${PS_ROLE_N[mainRole] || mainRole}」`);
+      if(r.wd != null) why.push(`保暖度差 ${r.wd}`);
+      if(r.same) why.push('外觀簽名相同');
+      else if(r.cat && psCatOf(r.w)) why.push(`同為「${psCatOf(r.w)}」`);
+      if(r.vis != null) why.push(`視覺相似 ${Math.round(r.vis * 100)}%`);
+      if(r.use != null) why.push(`用途相似 ${Math.round(r.use * 100)}%`);
+      r.why = why.join('・');
+    });
+    return rows;
+  }
+  // ---- 替代比較：同一套、同天氣、同其他單品（含內搭與襪子），只把虛擬單品換成替代品；雙方喜愛度統一（F4）----
+  function psSubCompare(sample, vId, sub, ctx, floor){
+    const rows = [];
+    sample.forEach(o => {
+      const role = psRoleOfV(o.parts, vId);
+      if(!role) return;
+      // 同一件衣物不能同時占兩個位置（例如替代品已經是這套的中層）
+      if(Object.entries(o.parts).some(([r, x]) => r !== role && x && !x.virtual && x.id === sub.id)){ rows.push({ o, dup: true }); return; }
+      const vEq = { ...o.parts[role], rating: sub.rating || 0 };
+      // 穿著形態對齊：願望在這套是「收起來」穿時，可收束的替代品也用收起來的形態比較（雙面穿的面別各用原本那面）
+      const subIt = o.parts[role]._cinch && isCinchable(sub) ? itemForm(sub, 'C') : { ...sub };
+      const P0 = { ...o.parts, [role]: vEq }, P1 = { ...o.parts, [role]: subIt };
+      let s0 = null, s1 = null;
+      try{ s0 = scoreOutfit(P0, ctx); s1 = scoreOutfit(P1, ctx); }catch(e){ rows.push({ o, err: e.message || String(e) }); return; }
+      const fails = [];
+      const wl = wearLogicCheck(P1);
+      if(wl.status === 'no') fails.push('穿著相容性／物理疊穿');
+      const wb = weatherBlock(P1, ctx.w, 1);
+      if(wb) fails.push('天氣：' + wb);
+      if(noPairClash(Object.values(P1), ctx)) fails.push('不能同搭');
+      if(ctx.fb && ctx.fb.banned && ctx.fb.banned.has(outfitCoreKey(P1))) fails.push('歷史低分封鎖');
+      rows.push({ o, role, ok: !fails.length, fails, s0: psR1(s0.total), s1: psR1(s1.total), d: psR1(s1.total - s0.total), passFloor: !fails.length && s1.total >= floor,
+        silSame: psSil(s0.pr) === psSil(s1.pr), sil0: psSil(s0.pr), sil1: psSil(s1.pr), palSame: psPalette(P0) === psPalette(P1), wl: wl.status });
+    });
+    return rows;
+  }
+  // 彙總：不合格的替代獨立列出，不混進有效替代的平均分數差
+  function psSubSummary(rows, vConf, subConf){
+    const dup = rows.filter(r => r.dup).length, err = rows.filter(r => r.err).length;
+    const valid = rows.filter(r => !r.dup && !r.err);
+    const ok = valid.filter(r => r.ok), bad = valid.filter(r => !r.ok);
+    const sameMiss = vConf.miss.slice().sort().join() === subConf.miss.slice().sort().join();
+    const scoreOk = vConf.quality && subConf.quality && sameMiss;        // 資料覆蓋差異明顯時不比較原始分數
+    const silOk = !!(vConf.sil && subConf.sil);
+    const tempOk = !!(vConf.temp && subConf.temp);
+    const near = ok.filter(r => r.passFloor && r.silSame && r.palSame && (!scoreOk || Math.abs(r.d) < 3));
+    return {
+      tested: rows.length, dup, err, valid: valid.length, ok: ok.length, bad: bad.length, okFloor: ok.filter(r => r.passFloor).length,
+      fails: psDist(bad.flatMap(r => r.fails.map(f => f.startsWith('天氣：') ? '天氣（' + f.slice(3, 18) + '）' : f))),
+      silChanged: ok.filter(r => !r.silSame).length, palChanged: ok.filter(r => !r.palSame).length,
+      meanD: scoreOk && ok.length ? psR1(ok.reduce((a, r) => a + r.d, 0) / ok.length) : null,
+      near: vConf.quality && silOk ? near.length : null, scoreOk, silOk, tempOk, sameMiss,   // 資料不足時不判定近似替代（避免被讀成「無法替代＝高增益」）
+    };
+  }
+
+  // ---- 單件模擬：每個氣溫 → 基準＋模擬 → 統計 ----
+  async function psSimulateWish(wish, temps, flags, seq, onProg){
+    const v = psMakeVirtual(wish), conf = psConf(v);
+    const out = { v, conf, temps: {}, order: temps };
+    for(const T of temps){
+      if(psCancelled(seq)) throw { cancelled: true };
+      onProg && onProg(`${T}°C：計算現有衣櫃基準…`);
+      const base = await psBaseline(T, flags, seq, (i, n) => onProg && onProg(`${T}°C：現有衣櫃基準 ${i}／${n}`));
+      const t0 = performance.now();
+      const g = await psGen(psState(T, flags, v.id), [v], seq, (i, n) => onProg && onProg(`${T}°C：模擬「${wish.name}」${i}／${n}`));
+      if(!g.built.length && !g.res.job){ out.temps[T] = { T, base, none: true, conflicts: g.res.conflicts || [], missing: g.res.missing || [], ms: Math.round(performance.now() - t0) }; continue; }
+      const pl = psPools(g, v.id);
+      const kept = pl.main.zones.flat();
+      const st = psStats(kept, v.id);
+      const sampleSrc = pl.main.zones.map(z => [...z]);
+      const ex = { pools: { main: pl.main, relaxed: pl.relaxed }, mode: 'main', lockedIds: pl.lockedIds, shown: new Set(), shownCount: 0, rounds: 0 };
+      out.temps[T] = { T, base, ctx: pl.ctx, ex, st, sampleSrc, floor: pl.main.info.floor, built: pl.own.length, dropped: pl.dropped, allHave: pl.dropped === 0,
+        strict: pl.strictL.length, relaxKept: pl.relaxed.info.kept, relaxWhy: psDist(pl.relaxL.map(o => o._ex.wxReason ? '天氣：' + String(o._ex.wxReason).slice(0, 16) : '風格')).slice(0, 3),
+        capHit: pl.capHit, n: pl.n, ms: Math.round(performance.now() - t0), page: [] };
+    }
+    // 不同氣溫重複出現的同一組合只算一次
+    const core = new Set(), vis = new Set();
+    let sumKept = 0;
+    temps.forEach(T => { const r = out.temps[T]; if(!r || r.none) return; sumKept += r.st.kept; r.st.coreKeys.forEach(k => core.add(k)); r.st.visKeys.forEach(k => vis.add(k)); });
+    out.union = { sumKept, core: core.size, vis: vis.size, okTemps: temps.filter(T => out.temps[T] && !out.temps[T].none && out.temps[T].st.kept > 0) };
+    return out;
+  }
+  function psApplySub(sim, wish, subId, mode){
+    const any = sim.order.map(T => sim.temps[T]).find(r => r && !r.none && r.st.kept);
+    const mainRole = any ? (any.st.vRole[0] || [])[0] : null;
+    const cands = psSubCands(wish, sim.v, mainRole || (slotOf(sim.v) === 'bottom' ? 'bottom' : slotOf(sim.v) === 'shoes' ? 'shoes' : 'base'));
+    sim.cands = cands;
+    const pick = subId ? cands.find(r => r.w.id === subId) : cands[0];
+    sim.sub = pick || null; sim.subMode = mode || 'strat';
+    if(!pick) return;
+    const subConf = psConf(pick.w);
+    sim.subConf = subConf;
+    sim.order.forEach(T => {
+      const r = sim.temps[T]; if(!r || r.none) return;
+      const sample = psSample(r.sampleSrc, PS_SUB_N, sim.subMode);
+      const rows = psSubCompare(sample, sim.v.id, pick.w, r.ctx, r.floor);
+      r.subRows = rows; r.subSum = psSubSummary(rows, sim.conf, subConf);
+    });
+  }
+
+  // ======== 介面 ========
+  function psEnsurePanel(){
+    let p = document.getElementById('psPanel');
+    if(!p){
+      p = document.createElement('div');
+      p.id = 'psPanel';
+      p.className = 'fixed inset-0 overflow-y-auto';
+      p.style.cssText = 'z-index:55; background:var(--denim-deep); overscroll-behavior:contain; -webkit-overflow-scrolling:touch;';
+      document.body.appendChild(p);
+    }
+    p.classList.remove('hidden');
+    document.body.style.overflow = 'hidden';
+    return p;
+  }
+  function psClose(){
+    psSeq++;                 // 作廢進行中的執行
+    psCur = null;
+    const p = document.getElementById('psPanel');
+    if(p){ p.classList.add('hidden'); p.innerHTML = ''; }
+    document.body.style.overflow = '';
+  }
+  const psBtn = (cls, label, extra, style) => `<button type="button" class="${cls} btn-press px-3 rounded-lg text-xs" ${extra || ''} style="min-height:2.75rem;${style || 'background:rgba(15,27,45,0.08);color:var(--ink);'}">${label}</button>`;
+  const psChip = (cls, label, on, extra) => `<button type="button" class="${cls} btn-press px-3 rounded-full text-xs" ${extra || ''} style="min-height:2.5rem;${on ? 'background:var(--thread);color:var(--ink);font-weight:600;' : 'background:rgba(15,27,45,0.07);color:var(--ink);'}">${label}</button>`;
+  function psHeader(title, sub){
+    return `<div class="sticky top-0 px-4 pt-4 pb-3 flex items-start gap-3" style="background:var(--denim-deep); z-index:2; border-bottom:1px solid rgba(244,239,227,0.1);">
+      <div class="flex-1 min-w-0"><p class="font-display text-[11px] tracking-widest" style="color:var(--thread-soft);">購入前模擬・尚未購入</p>
+      <p class="text-base font-semibold truncate" style="color:var(--paper);">${psH(title)}</p>${sub ? `<p class="text-[11px] mt-0.5" style="color:rgba(244,239,227,0.6);">${sub}</p>` : ''}</div>
+      <button type="button" id="psCloseBtn" class="btn-press shrink-0 rounded-full text-sm" aria-label="關閉模擬" style="min-width:2.75rem;min-height:2.75rem;background:rgba(244,239,227,0.1);color:var(--paper);">✕</button></div>`;
+  }
+  const PS_NOTE = '模擬結果只在這個畫面，不會存成穿搭紀錄、收藏或評分，也不會改動衣櫃、願望清單和正式的探索推薦。';
+  function psCondHtml(st, single){
+    const tOpts = single ? PS_TEMPS.map(T => psChip('psT', `${T}°C`, st.temps.length === 1 && st.temps[0] === T, `data-t="${T}"`)).join('') + psChip('psT', '四個氣溫', st.temps.length > 1, 'data-t="all"')
+      : psChip('psT', '四個氣溫', st.temps.length > 1, 'data-t="all"') + PS_TEMPS.map(T => psChip('psT', `${T}°C`, st.temps.length === 1 && st.temps[0] === T, `data-t="${T}"`)).join('');
+    return `<div class="tag-card stitch-edge p-4 mt-3"><p class="font-display text-xs tracking-widest mb-2" style="color:var(--rust);">模擬條件</p>
+      <p class="text-[11px] opacity-60 mb-1">氣溫（當天最低＝最高）</p><div class="flex flex-wrap gap-1.5">${tOpts}</div>
+      <p class="text-[11px] opacity-60 mt-3 mb-1">天氣（選填）</p><div class="flex flex-wrap gap-1.5">${PS_FLAGS.map(f => psChip('psF', f, st.flags.includes(f), `data-f="${f}"`)).join('')}</div>
+      <p class="text-[10px] opacity-55 mt-3 leading-relaxed">不受冷卻天數與穿著頻率影響；保留個人保暖模型、物理疊穿、不能同搭、歷史 1–2 星封鎖與既有評分；品質門檻沿用 A15（各自合格池最高分 −${EXPLORE_CFG.relFloor}）。</p></div>`;
+  }
+  function psRowsHtml(o, vId){
+    return o.list.map(x => {
+      const it = x.it;
+      if(it.virtual){
+        return `<div class="flex items-center gap-2 py-1 opacity-70"><span class="text-[11px] font-mono shrink-0 opacity-60" style="width:2.6rem;">${OUTFIT_ROLE_LABELS[x.role] || '內搭'}</span>${colorDotHtml(it.colors[0], 11)}<span class="text-sm flex-1 min-w-0" style="word-break:break-word;">建議：${psH(it.name)}</span></div>`;
+      }
+      const isV = it.id === vId;
+      return `<div class="flex items-center gap-2 py-1 ${isV ? 'psVRow' : ''}" ${isV ? 'style="background:rgba(201,162,39,0.16);border-radius:8px;padding-left:4px;"' : ''}>
+        <span class="text-[11px] font-mono shrink-0 opacity-60" style="width:2.6rem;">${outfitRoleLabel(o, x)}</span>${it.colors && it.colors.length ? colorDotHtml(it.colors[0], 11) : ''}
+        <span class="text-sm flex-1 min-w-0" style="word-break:break-word;">${psH(it.name)}${isV ? ' <span class="psVBadge text-[10px] px-1.5 py-0.5 rounded-full align-middle whitespace-nowrap inline-block" style="background:var(--thread);color:var(--ink);font-weight:600;">尚未購入</span>' : ''}${isCinchable(it) ? ` <span class="text-[10px] opacity-60">${formLabel(it)}</span>` : ''}</span></div>`;
+    }).join('');
+  }
+  function psCardHtml(o, vId, v){
+    const fe = outfitFigureEntry(o); fe._simItems = [v];
+    const warn = (o.warn || []).filter(Boolean);
+    return `<div class="psCard tag-card stitch-edge p-4 mt-3" style="border:2px dashed rgba(201,162,39,0.7);">
+      <div class="flex items-center justify-between mb-1"><span class="text-[10px] px-2 py-0.5 rounded-full" style="background:rgba(201,162,39,0.22);color:#8a6d10;">🧪 模擬搭配・不是今日穿搭</span><span class="font-mono text-sm font-bold">${psR1(o.total)} 分</span></div>
+      <div class="flex gap-3"><div class="shrink-0 pt-1">${wearFigureSvg(fe, 60, 108)}</div><div class="flex-1 min-w-0">${psRowsHtml(o, vId)}</div></div>
+      <p class="text-[10px] opacity-55 mt-1">${psH(psStruct(o.parts))}・輪廓 ${psH(psSil(o.s && o.s.pr))}・配色 ${psH(psPalette(o.parts))}</p>
+      ${warn.length ? `<p class="text-[10px] mt-1" style="color:var(--rust);">${warn.map(psH).join('；')}</p>` : ''}</div>`;
+  }
+  const psDistTxt = (d, n) => d.slice(0, n || 4).map(([k, c]) => `${psH(k)} ${c}`).join('・') || '—';
+  function psStatsHtml(r, conf){
+    if(r.none) return `<div class="tag-card stitch-edge p-4 mt-3 text-xs leading-relaxed"><p class="font-semibold">${r.T}°C：沒有可以產生的搭配</p>${(r.missing || []).length ? `<p>衣櫃缺：${psH(r.missing.join('、'))}</p>` : ''}${(r.conflicts || []).map(c => `<p class="opacity-70">・${psH(c)}</p>`).join('')}</div>`;
+    const s = r.st, br = s.byRole, b = r.base;
+    return `<div class="psStats tag-card stitch-edge p-4 mt-3 text-xs leading-relaxed">
+      <p class="font-display text-xs tracking-widest mb-1" style="color:var(--rust);">${r.T}°C 搭配廣度與品質</p>
+      <p>有效候選 <b>${r.built}</b> 套（含這件）・品質達標 <b>${s.kept}</b> 套${r.capHit ? ' <span class="psCap text-[10px] px-1.5 rounded-full" style="background:rgba(180,83,42,0.15);color:var(--rust);">已達搜尋上限</span>' : ''}</p>
+      ${r.relaxKept ? `<p class="opacity-70">另有 ${r.relaxKept} 套要放寬天氣才成立（${psDistTxt(r.relaxWhy, 2)}），不列入統計</p>` : ''}
+      <p class="mt-1">可搭配的不同現有單品 <b>${s.others}</b> 件：上衣 ${br.base}・中層 ${br.mid}・外層 ${br.outer}・下身 ${br.bottom}・鞋 ${br.shoes}</p>
+      <p>這件擔任：${s.vRole.map(([k, c]) => `${PS_ROLE_N[k] || k} ${c}`).join('・')}</p>
+      <p class="mt-1">品質：最高 ${s.max ?? '—'}・P50 ${s.p50 ?? '—'}・P10 ${s.p10 ?? '—'}（門檻 ${r.floor != null ? psR1(r.floor) : '—'}）</p>
+      <p class="opacity-70">同氣溫現有衣櫃（不鎖定）：達標 ${b.kept} 套・最高 ${b.max ?? '—'}・P50 ${b.p50 ?? '—'}。A15 是各自合格池的最高分 −${EXPLORE_CFG.relFloor}，兩邊門檻不是同一個絕對分數。</p>
+      <p class="mt-1">層次：${psDistTxt(s.structs)}</p>
+      <p>輪廓：${conf.sil === false && conf.kind !== 'shoes' ? '<span style="color:var(--rust);">這件缺量感或輪廓，輪廓分布只供參考</span>・' : ''}${psDistTxt(s.sils)}</p>
+      <p>配色：${psDistTxt(s.pals, 3)}（共 ${s.pals.length} 種）</p>
+      ${s.botOut ? `<p>搭配的下身輪廓：${psDistTxt(s.botOut)}${conf.sil === false ? '（缺鞋型份量，鞋與褲口相容性只供參考）' : ''}</p>` : ''}
+      <p class="text-[10px] opacity-55 mt-2">數量是有限搜尋範圍（完整配置前 ${EXPLORE_CFG.cap} 名、單品參與上限）內的結果，不是衣櫃所有可能搭配的精確數量；某件現有單品沒出現，不代表和這件不相容。</p></div>`;
+  }
+  function psSubHtml(sim){
+    if(!sim.cands || !sim.cands.length) return `<div class="tag-card stitch-edge p-4 mt-3 text-xs">衣櫃裡沒有同部位的現有單品可以比較。</div>`;
+    const p = sim.sub, sc = sim.subConf;
+    const rowsT = sim.order.map(T => sim.temps[T]).filter(r => r && !r.none && r.subSum);
+    let dupHint = '';
+    try{ const s = wishSimilarity(psCur.wish); if(s && s.dup) dupHint = `v5.18 提示「${s.dup.w.name}」可能是同款（請自行確認）。`; }catch(e){}
+    const noGain = !sim.conf.quality;
+    const line = r => {
+      const s = r.subSum;
+      const parts = [`比較 ${s.tested} 套`, `替代合格 ${s.ok}`, s.bad ? `不合格 ${s.bad}` : '', s.dup ? `同件重複占用 ${s.dup}（不計）` : '', s.err ? `無法評分 ${s.err}` : ''].filter(Boolean).join('・');
+      const g = [];
+      g.push(s.silOk ? `輪廓改變 ${s.silChanged}／${s.ok}` : '輪廓：資料不足不判定');
+      g.push(`配色改變 ${s.palChanged}／${s.ok}`);
+      g.push(s.scoreOk ? `平均分數差 ${s.meanD > 0 ? '+' : ''}${s.meanD ?? '—'}（替代品−願望，喜愛度已統一）` : '分數差：資料覆蓋不同，不比較');
+      g.push(s.near == null ? '近似替代：資料不足不判定' : `近似替代 ${s.near}／${s.tested}`);
+      return `<div class="psSubT mt-2 rounded-lg px-3 py-2" style="background:rgba(15,27,45,0.05);"><p class="font-semibold">${r.T}°C</p><p>${parts}</p>
+        ${s.bad ? `<p style="color:var(--rust);">不合格原因（獨立列出，不計入平均）：${psDistTxt(s.fails, 3)}${s.tempOk ? '' : (s.fails.some(([k]) => k.startsWith('天氣')) ? '（願望或替代品缺保暖度，天氣差異只供參考）' : '')}</p>` : ''}
+        <p>${g.join('・')}</p></div>`;
+    };
+    return `<div class="psSub tag-card stitch-edge p-4 mt-3 text-xs leading-relaxed">
+      <p class="font-display text-xs tracking-widest mb-1" style="color:var(--rust);">現有單品替代比較</p>
+      <p>目前比較：<b>${psH(p.w.name)}</b></p><p class="opacity-70">選擇原因：${psH(p.why)}</p>
+      ${dupHint ? `<p class="mt-1" style="color:#8a6d10;">${psH(dupHint)}</p>` : ''}
+      <label class="block mt-2 text-[11px] opacity-70">改選其他相近的現有單品
+        <select id="psSubSel" class="w-full mt-1 rounded-lg px-2 text-xs" style="min-height:2.75rem;background:#fff;color:var(--ink);border:1px solid rgba(15,27,45,0.15);">${sim.cands.slice(0, 10).map(r => `<option value="${psH(r.w.id)}" ${r.w.id === p.w.id ? 'selected' : ''}>${psH(r.w.name)}（${psH(r.why.split('・').slice(0, 2).join('・'))}）</option>`).join('')}</select></label>
+      <div class="flex gap-1.5 mt-2">${psChip('psSm', '分層代表樣本', sim.subMode !== 'top', 'data-m="strat"')}${psChip('psSm', '最高分 30 套', sim.subMode === 'top', 'data-m="top"')}</div>
+      <p class="text-[10px] opacity-55 mt-1">${sim.subMode === 'top' ? '目前是最高分的 30 套（高分樣本），不能代表全部候選。' : '從高、中、基本三區各取約 10 套，同區優先不同輪廓與層次。'}同一套、同天氣、同其他單品，只把願望換成這件，重新檢查資格、天氣、物理相容與評分。</p>
+      <div class="mt-1">${psConfHtml(sc, true, '替代品')}</div>
+      ${noGain ? `<p class="mt-2" style="color:var(--rust);">願望多項關鍵資料缺失：下面只是搭配預覽的對照，不提供品質增益結論${dupHint ? '，也不判定為高增益' : ''}。</p>` : ''}
+      ${rowsT.map(line).join('')}
+      <p class="text-[10px] opacity-55 mt-2">輪廓或配色改變只代表造型不同，不等於比較好；結果只代表相對於「${psH(p.w.name)}」的差異，不代表整個衣櫃有沒有替代能力。可以替代也不代表不值得買（升級、喜愛、收藏等目的另外看）。</p></div>`;
+  }
+  function psGainHtml(sim){
+    const rs = sim.order.map(T => sim.temps[T]).filter(r => r && !r.none);
+    if(!rs.length) return '';
+    const u = sim.union;
+    const temps = sim.order.map(T => { const r = sim.temps[T]; return `${T}°C ${!r || r.none ? '無' : r.st.kept ? '✓' : '無達標'}`; }).join('・');
+    return `<div class="psGain tag-card stitch-edge p-4 mt-3 text-xs leading-relaxed">
+      <p class="font-display text-xs tracking-widest mb-1" style="color:var(--rust);">造型差異摘要（不是總分）</p>
+      <p>適用氣溫：${temps}${sim.conf.temp === false ? '（缺保暖度：氣溫是用引擎預設值估的，不是可靠結論）' : ''}</p>
+      ${sim.order.length > 1 ? `<p>各氣溫達標加總 ${u.sumKept} 套；同一組合在多個氣溫出現只算一次：不同核心組合 <b>${u.core}</b> 套、外觀不同（視覺簽名去重）<b>${u.vis}</b> 套</p>` : `<p>外觀不同（視覺簽名去重）<b>${u.vis}</b> 套／不同核心組合 ${u.core} 套</p>`}
+      <p class="opacity-70">造型增益以「替代比較」為主：看換成現有單品後輪廓、配色、層次、天氣是否改變。</p></div>`;
+  }
+  function psCurTemp(){ return psCur.tab != null && psCur.sim.temps[psCur.tab] ? psCur.tab : psCur.sim.order[0]; }
+  function psPaintSingle(){
+    const st = psCur, p = psEnsurePanel(), wish = st.wish;
+    const sup = psSupport(wish);
+    const v = st.v, conf = st.conf;
+    let body = '';
+    if(!sup.ok) body = `<div class="tag-card stitch-edge p-4 mt-3 text-sm leading-relaxed">${psH(sup.why)}</div>`;
+    else{
+      body += `<div class="tag-card stitch-edge p-4 mt-3"><div class="flex items-center gap-2"><span class="psVBadge text-[10px] px-2 py-0.5 rounded-full" style="background:var(--thread);color:var(--ink);font-weight:600;">尚未購入・虛擬單品</span><span class="text-xs opacity-60">${psH(wishlistCategoryLabel(wish))}</span></div>
+        <p class="text-sm font-semibold mt-1">${psH(wish.name)}</p><div class="mt-2">${psConfHtml(conf)}</div>
+        ${conf.miss.length && !st.confirmed ? `<div class="mt-2 text-xs leading-relaxed"><p>這件缺少關鍵資料。可以先用引擎原本的預設值做「研究參考」模擬，結果會限制上面列出的結論；不會補寫任何屬性。</p>${psBtn('psConfirm', '用預設值做研究參考模擬', '', 'background:rgba(201,162,39,0.25);color:#8a6d10;margin-top:6px;')}</div>` : conf.miss.length ? '<p class="text-[11px] mt-2" style="color:#8a6d10;">研究參考模式</p>' : ''}</div>`;
+      body += psCondHtml(st, true);
+      const canRun = !conf.miss.length || st.confirmed;
+      body += `<div class="mt-3 flex gap-2">${st.busy ? psBtn('psCancel', '取消模擬', '', 'background:rgba(180,83,42,0.2);color:var(--paper);flex:1;') : psBtn('psRun', st.sim ? '重新模擬' : '開始模擬', canRun ? '' : 'disabled', `background:var(--sage);color:var(--ink);flex:1;${canRun ? '' : 'opacity:0.45;'}`)}</div>`;
+      if(st.busy) body += `<p id="psProg" class="text-xs mt-2" style="color:var(--paper);">${psH(st.prog || '準備中…')}</p>`;
+      if(st.err) body += `<p class="psErr text-xs mt-2" style="color:#f3b49c;">${psH(st.err)}</p>`;
+      if(st.sim && !st.busy){
+        const sim = st.sim, T = psCurTemp(), r = sim.temps[T];
+        body += psGainHtml(sim);
+        if(sim.order.length > 1) body += `<div class="flex flex-wrap gap-1.5 mt-3">${sim.order.map(t => `<button type="button" class="psTab btn-press px-4 rounded-full text-xs" data-t="${t}" style="min-height:2.5rem;${t === T ? 'background:var(--thread);color:var(--ink);font-weight:600;' : 'background:rgba(244,239,227,0.12);color:var(--paper);'}">${t}°C</button>`).join('')}</div>`;
+        body += psStatsHtml(r, conf);
+        if(!r.none){
+          body += (r.page || []).map(o => psCardHtml(o, v.id, v)).join('');
+          const left = exploreRemaining(r.ex);
+          body += `<div class="mt-3">${left ? psBtn('psMore', `再看一組（還有 ${left} 套）`, '', 'background:rgba(244,239,227,0.12);color:var(--paper);width:100%;') : '<p class="text-xs" style="color:rgba(244,239,227,0.6);">這個氣溫的達標搭配都看過了。</p>'}</div>`;
+        }
+        body += psSubHtml(sim);
+      }
+    }
+    p.innerHTML = psHeader(wish.name, '') + `<div class="px-4 pb-10">${body}<p class="text-[10px] mt-4 leading-relaxed" style="color:rgba(244,239,227,0.55);">${PS_NOTE}</p></div>`;
+    psBindSingle(p);
+  }
+  function psBindSingle(p){
+    const st = psCur;
+    p.querySelector('#psCloseBtn').addEventListener('click', psClose);
+    p.querySelectorAll('.psConfirm').forEach(b => b.addEventListener('click', () => { st.confirmed = true; psPaintSingle(); }));
+    p.querySelectorAll('.psT').forEach(b => b.addEventListener('click', () => { if(st.busy) return; st.temps = b.dataset.t === 'all' ? [...PS_TEMPS] : [Number(b.dataset.t)]; psPaintSingle(); }));
+    p.querySelectorAll('.psF').forEach(b => b.addEventListener('click', () => { if(st.busy) return; const f = b.dataset.f; st.flags = st.flags.includes(f) ? st.flags.filter(x => x !== f) : [...st.flags, f]; psPaintSingle(); }));
+    p.querySelectorAll('.psRun').forEach(b => b.addEventListener('click', () => psRunSingle()));
+    p.querySelectorAll('.psCancel').forEach(b => b.addEventListener('click', () => { psSeq++; st.busy = false; st.prog = ''; st.err = '已取消模擬，沒有改動任何資料。'; psPaintSingle(); }));
+    p.querySelectorAll('.psTab').forEach(b => b.addEventListener('click', () => { st.tab = Number(b.dataset.t); const r = st.sim.temps[st.tab]; if(r && !r.none && !r.page.length) r.page = exploreDraw(r.ex); psPaintSingle(); }));
+    p.querySelectorAll('.psMore').forEach(b => b.addEventListener('click', () => { const r = st.sim.temps[psCurTemp()]; r.page = exploreDraw(r.ex); psPaintSingle(); }));
+    const sel = p.querySelector('#psSubSel');
+    if(sel) sel.addEventListener('change', () => { psApplySub(st.sim, st.wish, sel.value, st.sim.subMode); psPaintSingle(); });
+    p.querySelectorAll('.psSm').forEach(b => b.addEventListener('click', () => { psApplySub(st.sim, st.wish, st.sim.sub && st.sim.sub.w.id, b.dataset.m); psPaintSingle(); }));
+  }
+  async function psRunSingle(){
+    const st = psCur; if(!st || st.busy) return;
+    const seq = ++psSeq;
+    st.busy = true; st.err = ''; st.prog = '準備中…'; st.sim = null; st.tab = null;
+    psPaintSingle();
+    const prog = t => { if(psCur !== st || psCancelled(seq)) return; st.prog = t; const el = document.getElementById('psProg'); if(el) el.textContent = t; };
+    try{
+      const sim = await psSimulateWish(st.wish, st.temps, st.flags, seq, prog);
+      if(psCur !== st || psCancelled(seq)) return;
+      psApplySub(sim, st.wish, null, 'strat');
+      sim.order.forEach(T => { const r = sim.temps[T]; if(r && !r.none) r.page = []; });
+      const r0 = sim.temps[sim.order[0]]; if(r0 && !r0.none) r0.page = exploreDraw(r0.ex);
+      st.sim = sim;
+    }catch(e){
+      if(e && e.cancelled) return;
+      if(psCur === st) st.err = '模擬失敗：' + (e && e.message || e) + '。正式資料沒有改動。';
+    }finally{
+      if(psCur === st && !psCancelled(seq)){ st.busy = false; st.prog = ''; psPaintSingle(); }
+    }
+  }
+  function openPsSim(wishId){
+    const wish = wishlist.find(w => w.id === wishId);
+    if(!wish) return;
+    psSeq++;
+    const sup = psSupport(wish);
+    const v = sup.ok ? psMakeVirtual(wish) : null;
+    psCur = { mode: 'single', wish, v, conf: v ? psConf(v) : null, temps: [...PS_TEMPS], flags: [], confirmed: false, busy: false, sim: null };
+    psPaintSingle();
+  }
+
+  // ---- 平行比較：2～4 件各自獨立模擬（不假設同時購入），相同基準衣櫃、容量、條件；逐件計算、可取消；不排名 ----
+  function openPsCompare(ids){
+    const list = wishlist.filter(w => ids.includes(w.id) && w.status !== 'bought');
+    if(list.length < 2 || list.length > 4){ showToast('平行比較請勾選 2～4 件未購買的願望'); return; }
+    psSeq++;
+    const items = list.map(w => { const sup = psSupport(w); const v = sup.ok ? psMakeVirtual(w) : null; return { wish: w, sup, v, conf: v ? psConf(v) : null, sim: null }; });
+    psCur = { mode: 'compare', items, temps: [16], flags: [], confirmed: false, busy: false, done: false };
+    psPaintCompare();
+  }
+  function psCmpCell(x){
+    if(!x.sup.ok) return `<p class="opacity-70">${psH(x.sup.why)}</p>`;
+    if(!x.sim) return `<p class="opacity-55">${x.skipped ? '資料不足，未納入（未確認研究參考模式）' : '尚未計算'}</p>`;
+    const sim = x.sim;
+    return sim.order.map(T => {
+      const r = sim.temps[T];
+      if(!r || r.none) return `<p><b>${T}°C</b>：沒有可以產生的搭配</p>`;
+      const s = r.st, ss = r.subSum, b = r.base;
+      return `<div class="mt-1"><p><b>${T}°C</b>：達標 ${s.kept} 套${r.capHit ? '（已達上限）' : ''}・可搭配現有 ${s.others} 件（上 ${s.byRole.base}／中 ${s.byRole.mid}／外 ${s.byRole.outer}／下 ${s.byRole.bottom}／鞋 ${s.byRole.shoes}）</p>
+        <p>品質 最高 ${s.max ?? '—'}・P50 ${s.p50 ?? '—'}・P10 ${s.p10 ?? '—'}；同氣溫基準 最高 ${b.max ?? '—'}・P50 ${b.p50 ?? '—'}</p>
+        <p>輪廓 ${psDistTxt(s.sils, 2)}；層次 ${psDistTxt(s.structs, 2)}；配色 ${s.pals.length} 種</p>
+        ${ss ? `<p>替代（${psH(sim.sub.w.name)}）：合格 ${ss.ok}／${ss.tested}${ss.bad ? `・不合格 ${ss.bad}` : ''}・${ss.silOk ? `輪廓改變 ${ss.silChanged}` : '輪廓不判定'}・配色改變 ${ss.palChanged}・${ss.scoreOk ? `分數差 ${ss.meanD > 0 ? '+' : ''}${ss.meanD}` : '分數差不比較'}・${ss.near == null ? '近似替代不判定' : `近似替代 ${ss.near}`}</p>` : '<p>替代：衣櫃沒有同部位單品</p>'}</div>`;
+    }).join('');
+  }
+  function psPaintCompare(){
+    const st = psCur, p = psEnsurePanel();
+    const needConf = st.items.filter(x => x.sup.ok && x.conf.miss.length);
+    let body = `<div class="tag-card stitch-edge p-4 mt-3 text-xs leading-relaxed"><p>各件<b>分開</b>模擬（不假設同時購入），用同一個衣櫃、同樣的氣溫、天氣、搜尋容量（前 ${EXPLORE_CFG.cap} 名）與 A15 門檻。不計總分、不排名，順序就是你的願望清單順序。</p>
+      ${needConf.length ? `<p class="mt-1" style="color:#8a6d10;">${needConf.map(x => psH(x.wish.name)).join('、')} 缺少關鍵資料${st.confirmed ? '，已用研究參考模式納入（結論受限）' : '；不確認就不納入計算'}。</p>${st.confirmed ? '' : psBtn('psConfirm', '這幾件也用預設值做研究參考', '', 'background:rgba(201,162,39,0.25);color:#8a6d10;margin-top:6px;')}` : ''}</div>`;
+    body += psCondHtml(st, false);
+    body += `<p class="text-[11px] mt-2" style="color:rgba(244,239,227,0.6);">預設兩件以內＋單一氣溫比較快；四個氣溫 × 多件在手機上可能要一段時間。</p>`;
+    body += `<div class="mt-3 flex gap-2">${st.busy ? psBtn('psCancel', '取消比較', '', 'background:rgba(180,83,42,0.2);color:var(--paper);flex:1;') : psBtn('psRunCmp', st.done ? '重新比較' : '開始比較', '', 'background:var(--sage);color:var(--ink);flex:1;')}</div>`;
+    if(st.busy) body += `<p id="psProg" class="text-xs mt-2" style="color:var(--paper);">${psH(st.prog || '準備中…')}</p>`;
+    if(st.err) body += `<p class="psErr text-xs mt-2" style="color:#f3b49c;">${psH(st.err)}</p>`;
+    body += st.items.map(x => `<div class="psCmpItem tag-card stitch-edge p-4 mt-3 text-xs leading-relaxed">
+      <div class="flex items-center gap-2"><span class="text-[10px] px-2 py-0.5 rounded-full" style="background:var(--thread);color:var(--ink);font-weight:600;">尚未購入</span><span class="text-sm font-semibold flex-1 min-w-0 truncate">${psH(x.wish.name)}</span></div>
+      <p class="opacity-60 mt-0.5">${psH(wishlistCategoryLabel(x.wish))}${x.wish.price ? '・預估 ' + fmtMoney(x.wish.price) + '（唯讀參考，不影響比較）' : ''}</p>
+      ${x.conf ? `<div class="mt-1">${psConfHtml(x.conf, true)}</div>` : ''}<div class="mt-1">${psCmpCell(x)}</div></div>`).join('');
+    p.innerHTML = psHeader('平行比較', `${st.items.length} 件願望・各自獨立模擬`) + `<div class="px-4 pb-10">${body}<p class="text-[10px] mt-4 leading-relaxed" style="color:rgba(244,239,227,0.55);">${PS_NOTE}</p></div>`;
+    p.querySelector('#psCloseBtn').addEventListener('click', psClose);
+    p.querySelectorAll('.psConfirm').forEach(b => b.addEventListener('click', () => { st.confirmed = true; psPaintCompare(); }));
+    p.querySelectorAll('.psT').forEach(b => b.addEventListener('click', () => { if(st.busy) return; st.temps = b.dataset.t === 'all' ? [...PS_TEMPS] : [Number(b.dataset.t)]; psPaintCompare(); }));
+    p.querySelectorAll('.psF').forEach(b => b.addEventListener('click', () => { if(st.busy) return; const f = b.dataset.f; st.flags = st.flags.includes(f) ? st.flags.filter(x => x !== f) : [...st.flags, f]; psPaintCompare(); }));
+    p.querySelectorAll('.psRunCmp').forEach(b => b.addEventListener('click', () => psRunCompare()));
+    p.querySelectorAll('.psCancel').forEach(b => b.addEventListener('click', () => { psSeq++; st.busy = false; st.prog = ''; st.err = '已取消比較；已完成的結果保留在畫面上，沒有改動任何資料。'; psPaintCompare(); }));
+  }
+  async function psRunCompare(){
+    const st = psCur; if(!st || st.busy) return;
+    const seq = ++psSeq;
+    st.busy = true; st.err = ''; st.done = false;
+    st.items.forEach(x => { x.sim = null; x.skipped = false; });
+    psPaintCompare();
+    const prog = t => { if(psCur !== st || psCancelled(seq)) return; st.prog = t; const el = document.getElementById('psProg'); if(el) el.textContent = t; };
+    try{
+      for(let i = 0; i < st.items.length; i++){
+        const x = st.items[i];
+        if(!x.sup.ok) continue;
+        if(x.conf.miss.length && !st.confirmed){ x.skipped = true; continue; }
+        const sim = await psSimulateWish(x.wish, st.temps, st.flags, seq, t => prog(`（${i + 1}／${st.items.length}）${t}`));
+        if(psCur !== st || psCancelled(seq)) return;
+        psApplySub(sim, x.wish, null, 'strat');
+        x.sim = sim;
+        psPaintCompare();   // 逐件顯示階段結果
+      }
+      st.done = true;
+    }catch(e){
+      if(e && e.cancelled) return;
+      if(psCur === st) st.err = '比較失敗：' + (e && e.message || e) + '。正式資料沒有改動。';
+    }finally{
+      if(psCur === st && !psCancelled(seq)){ st.busy = false; st.prog = ''; psPaintCompare(); }
+    }
+  }
+
   function scoreColorFor(v){ return v >= 70 ? 'var(--sage)' : v >= 40 ? '#8a6d10' : 'var(--rust)'; }
   function wishlistScoreHtml(item, res, compact){
     const stars = item.rating
@@ -7944,7 +8511,7 @@
   }
   function wearFigureParts(entry, defs){
     const ids = entry.itemIds || [];
-    const items = ids.map(id => wardrobe.find(w => w.id === id)).filter(Boolean).map(it => sideOfEntry(entry, it));   // 雙面穿：畫那天穿的那面
+    const items = ids.map(id => wardrobe.find(w => w.id === id) || (entry._simItems || []).find(x => x.id === id)).filter(Boolean).map(it => sideOfEntry(entry, it));   // 雙面穿：畫那天穿的那面；v5.21 模擬的虛擬單品從 _simItems 取
     const lm = wearLayerMap(entry);
     const first = slot => items.find(it => !lm[it.id] && slotOf(it) === slot);
     const upper = [];
@@ -11139,6 +11706,9 @@
     ctx.formWear = formWearCounts();   // v5.01：可收束單品收、放各穿過幾次
     // 飾品、配件不列入自動搭配
     const availAll = ownedItems().filter(it => itemStatus(it) === 'available' && OUTFIT_SLOTS.includes(slotOf(it)));
+    // v5.21 購入前模擬：虛擬願望單品只加進這次呼叫的候選，不放進全域 wardrobe；noCool＝不受冷卻天數限制
+    const simOpt = opts && opts.sim ? opts.sim : null;
+    if(simOpt) (simOpt.items || []).forEach(v => { if(v && OUTFIT_SLOTS.includes(slotOf(v)) && !availAll.some(x => x.id === v.id)) availAll.push(v); });
     const byId = Object.fromEntries(availAll.map(it => [it.id, it]));
     const locked = (state.locked || []).map(id => byId[id]).filter(Boolean);
     const lockedIds = new Set(locked.map(it => it.id));
@@ -11148,7 +11718,7 @@
     // 冷卻：勾選部位在 N 天內穿過的先排除（指定的單品不受限制）
     // 選「要穿套裝」時，套裝的兩件和指定的單品一樣不受冷卻限制（會提示多久前穿過）
     const suitExempt = it => ctx.suit === 'yes' && suitPartnerOf(it) && availAll.includes(suitPartnerOf(it));
-    const coolIds = new Set(availAll.filter(it => !lockedIds.has(it.id) && !suitExempt(it) && coolAgo(it, ctx.wear) !== null).map(it => it.id));
+    const coolIds = new Set(simOpt && simOpt.noCool ? [] : availAll.filter(it => !lockedIds.has(it.id) && !suitExempt(it) && coolAgo(it, ctx.wear) !== null).map(it => it.id));
     let avail = availAll.filter(it => !coolIds.has(it.id));
     const coolBack = [];
     const needSlots = [['top', '上身', it => isMainTopItem(it)], ['bottom', '下身', it => slotIs(it, 'bottom')], ['shoes', '鞋', it => slotIs(it, 'shoes')]];
@@ -12491,7 +13061,7 @@
   let compatStyle = null;
   const outfitSecOpen = new Set();   // 搭配設定裡展開中的區塊（重畫時保留）
   // 版本標記：確認手機上開的是不是最新版（每次改版更新）
-  const APP_VERSION = '2026-12-13 v5.20（購買決策）';
+  const APP_VERSION = '2026-12-14 v5.21（購入前模擬）';
   const ACCENT_MODE_INFO = {
     free: { label: '自由搭配', desc: '不限制次數，配色檢查通過就可以用（預設）' },
     none: { label: '不使用亮色點綴', desc: '內搭、襪子、帽子、包包只用黑白灰或呼應這套已有的顏色' },
