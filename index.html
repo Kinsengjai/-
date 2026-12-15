@@ -8339,7 +8339,7 @@
       const tap = x.it ? ` wearRowBtn btn-press" role="button" tabindex="0" data-wid="${escapeHtml(x.id)}" style="cursor:pointer;min-height:2rem;` : '" style="';
       const sideIt = x.it && isReversible(x.it) ? sideOfEntry(entry, x.it) : null;   // 雙面穿：標出那天穿哪一面
       const dot2 = sideIt && sideIt.colors && sideIt.colors.length ? colorDotHtml(sideIt.colors[0], 11) : dot;
-      return `<div class="wearRow flex items-center gap-2 py-1${tap}"><span class="wearSlotLabel text-[11px] font-mono shrink-0 opacity-50" style="width:2.6rem;">${label}</span>${dot2}<span class="text-sm min-w-0 flex-1" style="word-break:break-word;">${escapeHtml(wearItemName(x.id))}${sideIt ? `<span class="text-[11px] opacity-60">（穿${escapeHtml(sideName(sideIt))}那面）</span>` : ''}${x.it && isCinchable(x.it) ? `<span class="text-[11px] opacity-60">（${formLabel(formOfEntry(entry, x.it))}）</span>` : ''}${x.it && isFrontOpenable(x.it) && (entry && entry.fronts && entry.fronts[x.id] ? true : ['L_outer', 'L_mid'].includes(x.slot)) ? `<span class="text-[11px] opacity-60">（${entry && entry.fronts && FRONT_LABEL[entry.fronts[x.id]] ? '前襟' + FRONT_LABEL[entry.fronts[x.id]] : '前襟未記錄'}）</span>` : ''}</span>${x.it ? '<span class="text-xs opacity-30 shrink-0">›</span>' : ''}</div>`;
+      return `<div class="wearRow flex items-center gap-2 py-1${tap}"><span class="wearSlotLabel text-[11px] font-mono shrink-0 opacity-50" style="width:2.6rem;">${label}</span>${dot2}<span class="text-sm min-w-0 flex-1" style="word-break:break-word;">${escapeHtml(wearItemName(x.id))}${sideIt ? `<span class="text-[11px] opacity-60">（穿${escapeHtml(sideName(sideIt))}那面）</span>` : ''}${x.it && isCinchable(x.it) ? `<span class="text-[11px] opacity-60">（${formLabel(formOfEntry(entry, x.it))}）</span>` : ''}${x.it && hasFrontState(x.it) && (entry && entry.fronts && entry.fronts[x.id] ? true : ['L_outer', 'L_mid'].includes(x.slot)) ? `<span class="text-[11px] opacity-60">（${entry && entry.fronts && frontLabelOf(x.it, entry.fronts[x.id]) ? (isHalfFront(x.it) ? '半拉鍊' : '前襟') + frontLabelOf(x.it, entry.fronts[x.id]) : (isHalfFront(x.it) ? '半拉鍊未記錄' : '前襟未記錄')}）</span>` : ''}</span>${x.it ? '<span class="text-xs opacity-30 shrink-0">›</span>' : ''}</div>`;
     }).join('');
   }
   // 每筆穿搭紀錄的風格評分：和自動搭配同一套算法（單品貼近主軸 60%＋單品彼此相容 40%），不存檔，每次即時算
@@ -8403,6 +8403,8 @@
     const fr = e.fronts || {};
     const unrec = ['mid', 'outer'].map(r => parts[r]).filter(it => it && isFrontOpenable(it) && !fr[it.id]);
     if(unrec.length) limits.push(`${unrec.map(itemDesc).join('、')}的前襟沒有記錄，以「敞開」推定`);
+    const hzUnrec = ['mid', 'outer'].map(r => parts[r]).filter(it => it && isHalfFront(it) && !fr[it.id]);   // v5.22.1
+    if(hzUnrec.length) limits.push(`${hzUnrec.map(itemDesc).join('、')}的半拉鍊開合沒有記錄：疊穿以「可拉開」判斷，露層照套頭計算`);
     const lost = (e.itemIds || []).filter(id => !wardrobe.some(w => w.id === id));
     if(lost.length) limits.push(`${lost.length} 件單品已從衣櫃移除，沒有算進來`);
     if(!parts.socks) limits.push('沒有記錄襪子（自動推薦會補襪子，分數會略有不同）');
@@ -8532,7 +8534,7 @@
         const spC = sp && (sp.color || mainC);
         const spFill = sp ? wearFill({ colors: [spC, mainC !== spC ? mainC : null].filter(Boolean), patterns: sp.pattern ? [sp.pattern] : [] }, defs) : null;
         return { layer: u.layer, virtual: !!u.virtual, fill: fill(u.it), short: categoriesOf(u.it).includes('短袖Tee'), splice: sp ? sp.part : null, spFill,
-          shirt: categoriesOf(u.it).includes('襯衫'), high: isHighNeck(u.it), sleeveless: isSleevelessItem(u.it), front: (entry.fronts && entry.fronts[u.it.id]) || null, hex: (u.it.colors && u.it.colors.length && colorHexOf(u.it.colors[0])) || '#b9b2a4' };
+          shirt: categoriesOf(u.it).includes('襯衫'), high: isHighNeck(u.it), sleeveless: isSleevelessItem(u.it), front: (entry.fronts && entry.fronts[u.it.id]) || null, halfZip: !u.virtual && isHalfFront(u.it), standNeck: !u.virtual && isHalfFront(u.it) && necklinesOf(u.it).some(n => n === '立領' || n === '高領'), hex: (u.it.colors && u.it.colors.length && colorHexOf(u.it.colors[0])) || '#b9b2a4' };
       }),
       bottom: fill(bottom),
       bottomShort: !!(bottom && categoriesOf(bottom).includes('短褲')),
@@ -8635,7 +8637,24 @@
       if(sp0 === 'hem') s += r(13, 37.6, 14, 4.6, 2, spf0, edge);   // 下擺拼接
       let neckItem = u[0];   // 脖子露出的是哪一件（決定要不要畫高領）
       const fr0 = ['outer', 'mid'].includes(u[0].layer) ? u[0].front : null;   // v5.13 B：外層／中層的前襟（沒記＝照 v5.12 畫法）
-      if(fr0 === 'C'){
+      // v5.22.1：半開襟（半拉鍊）最外層：開口只到胸口，不畫成一路到下擺的全開襟。
+      // 拉開＝領口到胸前的 V 形開口露出裡面那件；部分拉開＝較小的開口；拉上＝原色＋一段拉鍊線，有立領就畫立領；
+      // 沒記錄：當中層／外層時畫成拉開（取代舊的全開襟長條），當上衣時照舊（整件原色）
+      const hz0 = u[0].halfZip ? (u[0].front || (['outer', 'mid'].includes(u[0].layer) ? 'O' : null)) : null;
+      if(hz0){
+        const zipC = hexIsLight(u[0].hex) ? 'rgba(15,27,45,0.35)' : 'rgba(255,255,255,0.5)';
+        if(hz0 === 'C'){
+          if(!mini) s += `<rect x="19.75" y="21.6" width="0.5" height="7.4" fill="${zipC}"/>`;
+          if(u[0].standNeck) s += r(17.2, 19.4, 5.6, 3.8, 1.6, u[0].fill, edge);
+          else if(u[1] && u[1].high) neckItem = u[1];
+        }else{
+          const vy = hz0 === 'O' ? 30.4 : 26.2, vw = hz0 === 'O' ? 3.3 : 2;
+          const under = u[1] ? u[1].fill : WEAR_FIG_SKIN;
+          s += `<path d="M${20 - vw} 21.2 L${20 + vw} 21.2 L20 ${vy} Z" fill="${under}"/>`;
+          if(!mini) s += `<rect x="19.75" y="${vy - 0.2}" width="0.5" height="${hz0 === 'O' ? 1.6 : 3.6}" fill="${zipC}"/>`;
+          if(u[1] && u[1].high) neckItem = u[1];
+        }
+      }else if(fr0 === 'C'){
         // 完全閉合：整件蓋住，中間畫一條前襟線，看不到裡面
         if(!mini) s += `<rect x="19.75" y="21.8" width="0.5" height="20.2" fill="${hexIsLight(u[0].hex) ? 'rgba(15,27,45,0.3)' : 'rgba(255,255,255,0.45)'}"/>`;
       }else if((fr0 === 'P' || (u[0].shirt && fr0 !== 'O')) && u[1]){
@@ -8945,7 +8964,7 @@
           const cn = coolNote(it);
           const sideBtn = isReversible(it) && itemSide(it, 'B') !== it ? `<button type="button" class="wlSide inline-flex items-center gap-1 text-[11px] px-2 py-1 rounded-full" data-id="${it.id}" style="background:rgba(15,27,45,0.08); color:var(--ink); min-height:28px;">穿${escapeHtml(sideName(sides[it.id] === 'B' ? itemSide(it, 'B') : it))}那面 ⇄</button>` : '';
           const formBtn = isCinchable(it) ? `<button type="button" class="wlForm inline-flex items-center gap-1 text-[11px] px-2 py-1 rounded-full" data-id="${it.id}" style="background:rgba(15,27,45,0.08); color:var(--ink); min-height:28px;">${formLabel(forms[it.id] === 'C' ? itemForm(it, 'C') : it)} ⇄</button>` : '';
-          const frontBtn = isFrontOpenable(it) ? `<button type="button" class="wlFront inline-flex items-center gap-1 text-[11px] px-2 py-1 rounded-full" data-id="${it.id}" style="background:rgba(15,27,45,0.08); color:var(--ink); min-height:28px;">前襟：${FRONT_LABEL[fronts[it.id]] || '未記錄'} ⇄</button>` : '';
+          const frontBtn = hasFrontState(it) ? `<button type="button" class="wlFront inline-flex items-center gap-1 text-[11px] px-2 py-1 rounded-full" data-id="${it.id}" style="background:rgba(15,27,45,0.08); color:var(--ink); min-height:28px;">${isHalfFront(it) ? '半拉鍊' : '前襟'}：${frontLabelOf(it, fronts[it.id]) || '未記錄'} ⇄</button>` : '';
           return `<button type="button" class="wlRm inline-flex items-center gap-1 text-[11px] px-2 py-1 rounded-full" data-id="${it.id}" style="background:var(--thread); color:var(--ink);">${escapeHtml(it.name)}${cn ? `<span style="color:var(--rust);">・${cn}</span>` : ''} ✕</button>${sideBtn}${formBtn}${frontBtn}`;
         }).concat(extras.map(id => `<button type="button" class="wlRm inline-flex items-center gap-1 text-[11px] px-2 py-1 rounded-full" data-id="${id}" style="background:var(--thread); color:var(--ink);">${escapeHtml(wearItemName(id))} ✕</button>`)).join('');
         const list = open ? `<div class="mt-1.5" style="max-height:13rem; overflow-y:auto; overscroll-behavior:contain;">${shown.map(it => {
@@ -9023,7 +9042,7 @@
         if(Object.keys(fm).length) obj.forms = fm; else delete obj.forms;
         // v5.13 B：只存這筆有選、前開式、而且有指定的前襟狀態（沒指定＝未記錄，不寫推定值）
         const fr = {};
-        [...ids].forEach(id => { const it = wardrobe.find(w => w.id === id); if(['O', 'P', 'C'].includes(fronts[id]) && isFrontOpenable(it)) fr[id] = fronts[id]; });
+        [...ids].forEach(id => { const it = wardrobe.find(w => w.id === id); if(['O', 'P', 'C'].includes(fronts[id]) && hasFrontState(it)) fr[id] = fronts[id]; });   // v5.22.1：半開襟也存
         if(Object.keys(fr).length) obj.fronts = fr; else delete obj.fronts;
         // 從靈感還原按「就穿這套」：記下來源靈感（選填；編輯舊紀錄時保留原本的值）
         if(!existing && prefill && prefill.inspId) obj.inspId = prefill.inspId;
@@ -9610,7 +9629,7 @@
       const it = wardrobe.find(w => w.id === id);
       const tag = !it ? '（已刪除）' : itemStatus(it) === 'retired' ? '（已出清）' : '';
       const sn = (e.items && e.items[id]) || {};
-      const st = [sn.form === 'C' ? '收起來穿' : '', sn.side === 'B' ? 'B 面' : '', sn.front && FRONT_LABEL[sn.front] ? '前襟' + FRONT_LABEL[sn.front] : ''].filter(Boolean).join('・');
+      const st = [sn.form === 'C' ? '收起來穿' : '', sn.side === 'B' ? 'B 面' : '', sn.front && frontLabelOf(it, sn.front) ? (it && isHalfFront(it) ? '半拉鍊' : '前襟') + frontLabelOf(it, sn.front) : ''].filter(Boolean).join('・');
       const dot = (sn.c || [])[0] ? colorDotHtml(sn.c[0], 11) : '<span style="display:inline-block;width:11px;flex-shrink:0;"></span>';
       return `<div class="flex items-center gap-2 py-0.5"><span class="text-[11px] font-mono shrink-0 opacity-50" style="width:2.6rem;">${label(r)}</span>${dot}<span class="text-xs min-w-0 flex-1" style="word-break:break-all;">${escapeHtml(e.names[id] || (it && it.name) || '（無名稱）')}${tag}${st ? `<span class="opacity-50">・${escapeHtml(st)}</span>` : ''}</span></div>`;
     }).join('');
@@ -10530,7 +10549,16 @@
     if(isDetachableSet(under, over)) return { status: 'ok', reasons: [], via: [`「${under.name}」當內膽裝進「${over.name}」`], cautions: [] };
     if(under.virtual) return { status: 'ok', reasons: [], via: [], cautions: [] };   // 衣櫃外建議的內搭＝薄的圓領內著
     const UT = garmentTypesOf(under), OT = garmentTypesOf(over);
-    const UN = necklinesOf(under), ON = necklinesOf(over);
+    // v5.22.1：半開襟的領口穿法。拉開／部分拉開＝「半拉鍊」；拉上＝其他領型（例如立領）；沒有記錄＝全部列出，任一種合理就成立（和 v5.22 相同）
+    const hzNecks = (it, N) => {
+      if(!isHalfFront(it)) return N;
+      const all = N.includes('半拉鍊') ? N : [...N, '半拉鍊'];
+      const f = halfFrontOf(it);
+      if(f === 'O' || f === 'P') return ['半拉鍊'];
+      if(f === 'C'){ const c = all.filter(n => n !== '半拉鍊'); return c.length ? c : ['']; }
+      return all;
+    };
+    const UN = hzNecks(under, necklinesOf(under)), ON = hzNecks(over, necklinesOf(over));
     const UNs = UN.length ? UN : [''], ONs = ON.length ? ON : [''];
     let best = null;
     for(const U of UT) for(const O of OT) for(const un of UNs) for(const on of ONs){
@@ -10590,9 +10618,23 @@
   }
   // 這件在這套裡的前襟狀態：'O' 敞開／'P' 部分扣合／'C' 完全閉合；沒有指定＝推定敞開（v5.12 以前的判定方式）
   const FRONT_LABEL = { O: '敞開', P: '部分扣合', C: '完全閉合' };
+  // v5.22.1：半開襟／半拉鍊（套頭、前襟只開到胸口）＝領型或設計特徵有「半拉鍊」、服裝類型不是外套。
+  // 沿用 fronts 的 O／P／C 記錄 拉開／部分拉開／拉上，不新增欄位；但它不是全開襟：
+  // 不套用敞開式外層的胸寬容許、可快速穿脫、全開露層，也不會被自動推薦展開成多種前襟候選
+  const HALF_FRONT_LABEL = { O: '拉開', P: '部分拉開', C: '拉上' };
+  function isHalfFront(it){
+    if(!it || it.virtual) return false;
+    if(garmentTypesOf(it)[0] === '外套') return false;
+    return necklinesOf(it).includes('半拉鍊') || (it.features || []).includes('半拉鍊');
+  }
+  // 可以記錄前襟狀態的單品＝全開襟（isFrontOpenable）＋半開襟
+  function hasFrontState(it){ return isFrontOpenable(it) || isHalfFront(it); }
+  function frontLabelOf(it, f){ return (it && isHalfFront(it) ? HALF_FRONT_LABEL : FRONT_LABEL)[f]; }
+  // 半開襟這套有指定的狀態；沒有指定＝null（疊穿照 v5.22：拉開、拉上兩種穿法任一種合理就成立；露層、小人圖照套頭）
+  function halfFrontOf(it){ return it && isHalfFront(it) && ['O', 'P', 'C'].includes(it._front) ? it._front : null; }
   function frontOf(it){ return it && (it._front === 'P' || it._front === 'C') ? it._front : 'O'; }
   function itemFront(it, f){
-    if(!it || !isFrontOpenable(it) || !['O', 'P', 'C'].includes(f)) return it;
+    if(!it || !hasFrontState(it) || !['O', 'P', 'C'].includes(f)) return it;
     return { ...it, _front: f };
   }
   function layerPairOne(under, over, U, O, un, on){
@@ -10602,8 +10644,16 @@
     const frontable = O === '外套' || O === '開襟衫' || ((O === '襯衫' || O === '背心') && layersOf(over).includes('outer'));
     const fs = frontable ? frontOf(over) : null;
     const outerVestOpen = O === '背心' && layersOf(over).includes('outer') && fs !== 'C';
+    // v5.22.1：外面是半開襟套頭（服裝類型不是外套、不是前開背心）、裡面是有領的襯衫或 Polo：
+    // 領子從半拉鍊開口翻出來是常規穿法，不套用「T／長袖T／機能衫／Polo 外面不能穿襯衫」的類型順序；
+    // 拉上時領子收在領口裡，算特殊（不判不合理）。胸寬、厚度、肩線、袖寬照常檢查，不放寬
+    const hzOver = isHalfFront(over) && !frontable;
+    const hzOpen = hzOver && on === '半拉鍊';
+    const hzCollar = hzOver && (U === '襯衫' || U === 'Polo');
     // 1. 穿著順序（服裝類型）
-    if(O === '外套'){
+    if(hzCollar){
+      if(!hzOpen) sp.push(`${nu}的領子收在拉上的${no2}領口裡，領口會有點擠`);
+    }else if(O === '外套'){
       if(U === '外套') sp.push(`${nu}套在${no2}裡面（兩件外層疊穿）`);
     }else if(U === '外套'){
       no.push(`外套${nu}不適合穿在${no2}裡面`);
@@ -10651,6 +10701,7 @@
     const unC = un === '立領' ? '襯衫領' : un;   // 裡面那件的立領（例如立領襯衫）當作襯衫領判斷
     const onC = on === '立領' ? '高領' : on;     // 套頭上衣標了立領：維持高領規則
     if(stand && ['襯衫領', 'Polo領', '高領'].includes(unC)) {}
+    else if(hzCollar && !hzOpen && ['襯衫領', 'Polo領'].includes(unC)) {}   // v5.22.1：已在穿著順序算特殊
     else if(stand && unC === '連帽'){
       if(fs === 'O') {}
       else if(fs === 'P') sp.push('連帽收在只扣上方的立領裡，領口會有點擠');
@@ -10770,10 +10821,10 @@
   function innerHidden(parts){
     const inn = parts.inner;
     if(!CAND_CFG.hiddenInner || !inn || inn.virtual || !parts.base) return false;
-    const key = [inn.id, parts.base.id, parts.mid && parts.mid.id, parts.outer && parts.outer.id, frontOf(parts.mid), frontOf(parts.outer)].join('|');   // v5.13：前襟狀態會改變露層
+    const key = [inn.id, parts.base.id, parts.mid && parts.mid.id, parts.outer && parts.outer.id, frontOf(parts.mid), frontOf(parts.outer), halfFrontOf(parts.base) || ''].join('|');   // v5.13：前襟狀態會改變露層；v5.22.1：上衣的半開襟狀態
     let v = _innerSeen.get(key);
     if(v === undefined){
-      v = !revealCheck({ inner: inn, base: parts.base, mid: parts.mid, outer: parts.outer }).items.some(x => x.u === inn);
+      v = !(halfFrontOf(parts.base) === 'O' && !parts.mid && !parts.outer) && !revealCheck({ inner: inn, base: parts.base, mid: parts.mid, outer: parts.outer }).items.some(x => x.u === inn);
       _innerSeen.set(key, v);
     }
     return v;
@@ -10812,10 +10863,14 @@
     revealPairs(parts).forEach(([u, o]) => {
       const O = garmentTypesOf(o), on = necklineOf(o), un = necklineOf(u);
       const openO = (O[0] === '外套' || O[0] === '開襟衫' || (O[0] === '襯衫' && (o === parts.mid || o === parts.outer))) && frontOf(o) === 'O';   // v5.13：拉上或只扣上方時，領子不是從敞開的前襟露出
+      // v5.22.1：半開襟有記錄狀態時才改判斷（沒記錄＝照 v5.22 當套頭）；拉開／部分拉開只露領口（不是全開襟，不會露出整片前身）
+      const hzf = halfFrontOf(o);
+      const hzOpenO = hzf === 'O' || hzf === 'P';
+      const onEff = hzf === 'C' ? (necklinesOf(o).find(n => n !== '半拉鍊') || '') : on;
       const cx = revealContrast(u, o);
       const special = wlPair(u, o) === 'special';
-      if(['高領', '立領', '襯衫領', 'Polo領', '連帽'].includes(un) && (openO || ['圓領', 'V領', '無領'].includes(on)))
-        out.push({ u, o, type: 'collar', ok: !!cx && !special, text: `${itemDesc(u)}的${un}從${itemDesc(o)}${openO ? '敞開的前襟' : '領口'}露出${cx ? `，${cx}有差` : '（顏色和質感太接近，層次不明顯）'}` });
+      if(['高領', '立領', '襯衫領', 'Polo領', '連帽'].includes(un) && (openO || hzOpenO || ['圓領', 'V領', '無領'].includes(onEff)))
+        out.push({ u, o, type: 'collar', ok: !!cx && !special, text: `${itemDesc(u)}的${un}從${itemDesc(o)}${openO ? '敞開的前襟' : hzf === 'O' ? '拉開的半拉鍊開口' : hzf === 'P' ? '部分拉開的半拉鍊開口' : '領口'}露出${cx ? `，${cx}有差` : '（顏色和質感太接近，層次不明顯）'}` });
       const ru = LEN_RANK[u.garmentLen || '一般'], ro = LEN_RANK[o.garmentLen || '一般'];
       const ld = sizeDiff(u, o, 'len');
       // 下擺結構：外層是不對稱下擺 → 本來就是設計重點，不算露擺；外層是羅紋／收束下擺、裡面更長 → 下擺會堆在收口下面
@@ -12557,7 +12612,7 @@
       if(!it) tag = '已刪除'; else if(itemStatus(it) === 'retired') tag = '已出清';
       const nm = it ? it.name : (s.names[id] || '（無名稱）');
       const form = s.forms && s.forms[id] === 'C' ? '・收起來穿' : '';
-      const side = (s.sides && s.sides[id] === 'B' ? '・B 面' : '') + (s.fronts && FRONT_LABEL[s.fronts[id]] ? '・前襟' + FRONT_LABEL[s.fronts[id]] : '');
+      const side = (s.sides && s.sides[id] === 'B' ? '・B 面' : '') + (s.fronts && frontLabelOf(it, s.fronts[id]) ? (isHalfFront(it) ? '・半拉鍊' : '・前襟') + frontLabelOf(it, s.fronts[id]) : '');
       const dot = it && it.colors && it.colors.length ? colorDotHtml(it.colors[0], 11) : '<span style="display:inline-block;width:11px;flex-shrink:0;"></span>';
       return `<div class="flex items-center gap-2 py-1"><span class="text-[11px] font-mono shrink-0 opacity-50" style="width:2.6rem;">${label(r)}</span>${dot}<span class="text-sm min-w-0 flex-1" style="word-break:break-all;">${escapeHtml(nm)}<span class="text-[10px] opacity-60">${form}${side}</span>${tag ? ` <span class="text-[10px] px-1.5 py-0.5 rounded" style="background:rgba(201,162,39,0.2); color:#8a6d10;">${tag}</span>` : ''}</span></div>`;
     });
@@ -13061,7 +13116,7 @@
   let compatStyle = null;
   const outfitSecOpen = new Set();   // 搭配設定裡展開中的區塊（重畫時保留）
   // 版本標記：確認手機上開的是不是最新版（每次改版更新）
-  const APP_VERSION = '2026-12-14 v5.22（靈感轉化）';
+  const APP_VERSION = '2026-12-15 v5.22.1（半開襟疊穿）';
   const ACCENT_MODE_INFO = {
     free: { label: '自由搭配', desc: '不限制次數，配色檢查通過就可以用（預設）' },
     none: { label: '不使用亮色點綴', desc: '內搭、襪子、帽子、包包只用黑白灰或呼應這套已有的顏色' },
