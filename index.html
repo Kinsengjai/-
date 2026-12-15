@@ -819,6 +819,1268 @@
 </div>
 
 <script>
+// =====================================================================
+// v5.23 穿搭輪廓小人圖引擎（第六輪研究定案版整合；只負責繪圖，不影響評分與資料）
+// 座標單位＝公分：人物身高 169 cm，x＝0 在身體中線，y＝0 在頭頂、169 在地面。
+// 人體固定，所有輪廓差異只來自單品的尺寸（衣長／肩寬／胸寬／袖長／大腿寬／褲口寬）與版型屬性。
+// 模組：BODY（固定人體）→ resolve（服裝結構與層次）→ topGeom／pantsGeom（版型）
+//       → 穿著形態（前襟 O/P/C、收束、雙面）→ 細節（領型、皺褶、陰影、花紋）
+// =====================================================================
+(function(global){
+  'use strict';
+
+  // ---------------- 色彩工具 ----------------
+  function hexRgb(h){
+    const m = /^#?([0-9a-f]{6})$/i.exec(h || '');
+    if(!m) return [185, 178, 164];
+    const n = parseInt(m[1], 16);
+    return [n >> 16, (n >> 8) & 255, n & 255];
+  }
+  const rgbHex = c => '#' + c.map(v => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, '0')).join('');
+  const mix = (a, b, t) => { const x = hexRgb(a), y = hexRgb(b); return rgbHex(x.map((v, i) => v + (y[i] - v) * t)); };
+  const lum = h => { const [r, g, b] = hexRgb(h); return (0.299 * r + 0.587 * g + 0.114 * b) / 255; };
+
+  // ---------------- 固定人體（BODY）----------------
+  // 169 cm 固定人台；頭身（6.5／7／7.5）只改變頭的大小與頸肩高度，
+  // 胯下、膝、腳踝、骨長與身體寬度全部固定（不拉長腿、不縮腰），也不推估使用者的身體尺寸。
+  // 服裝多寬多長都不會移動任何關節。
+  function makeBody(heads){
+    const H = 169, hl = H / heads;
+    const chin = hl;
+    const hpsY = chin + 6.8;                 // 頸側點：下巴往下約 6.8 cm（頸長固定）
+    const acrY = hpsY + 3.4;                 // 肩峰：肩線自然微斜（約 15°）
+    const J = acrY + 2.6;                    // 肩關節
+    const upper = 28.6, fore = 24.2, hand = 15.2;
+    const crotchY = H - 0.472 * H;           // 胯下 ≈ 89.2（固定，腿長不因頭身改變）
+    return {
+      heads, H, hl, chin, headK: hl / 22.2,
+      skin: '#f1d6bf', skinShade: '#e0bc9f', hair: '#2b221d',
+      neckHalf: 5.1,
+      hpsX: 6.3, hpsY, neckFrontY: hpsY + 2.8,
+      trapX: 12.4, trapY: hpsY + 1.5,        // 斜方肌曲線中段
+      acrX: 18.4, acrY,                      // 肩峰
+      deltX: 20.7, deltY: acrY + 3.2,        // 三角肌最外側
+      chestHalf: 16.3, armpitY: acrY + 9.4, waistHalf: 14.2, hipHalf: 17.0,
+      waistY: 66, crotchY, kneeY: 124.5, ankleY: 160.8, floor: H,
+      armJ: [17.4, J], armE: [19.2, J + upper], armW: [20.0, J + upper + fore], handLen: hand, armR: 4.4,
+      legHip: [9.0, crotchY - 4], legKnee: [9.6, 124.5], legAnkle: [10.1, 160.8],
+      legC0: 9.0, legC1: 10.1,
+    };
+  }
+  let BODY = makeBody(7);
+  const POSE_DEF = { abd: 8, flex: 12 };   // 第六輪：沿用第四輪站姿（上臂外展 8 度、手肘微彎 12 度）
+
+  // ---------------- 平滑路徑工具 ----------------
+  // Catmull-Rom → 三次貝茲，讓點列成為自然曲線；corner 指定的點保持尖角
+  let SIMPLIFY = 0;   // 曲線簡化公差（cm）；只有日曆小圖會設定
+  function rdpKeep(pts, a, b, tol, keep){
+    let md = 0, mi = -1;
+    const [x1, y1] = pts[a], [x2, y2] = pts[b], dx = x2 - x1, dy = y2 - y1, L = Math.hypot(dx, dy) || 1e-9;
+    for(let i = a + 1; i < b; i++){ const d = Math.abs(dy * (pts[i][0] - x1) - dx * (pts[i][1] - y1)) / L; if(d > md){ md = d; mi = i; } }
+    if(md > tol){ keep[mi] = true; rdpKeep(pts, a, mi, tol, keep); rdpKeep(pts, mi, b, tol, keep); }
+  }
+  function simplifyPts(pts, closed, corners, tol){
+    const n = pts.length; if(n < 5) return [pts, corners];
+    const keep = new Array(n).fill(false);
+    keep[0] = keep[n - 1] = true;
+    if(corners) corners.forEach(i => { if(i >= 0 && i < n) keep[i] = true; });
+    if(closed) keep[Math.floor(n / 2)] = true;
+    const anchors = []; keep.forEach((k, i) => { if(k) anchors.push(i); });
+    for(let j = 0; j < anchors.length - 1; j++) rdpKeep(pts, anchors[j], anchors[j + 1], tol, keep);
+    const out = [], nc = new Set();
+    pts.forEach((p, i) => { if(keep[i]){ if(corners && corners.has(i)) nc.add(out.length); out.push(p); } });
+    if(corners && closed && corners.has(n)) nc.add(out.length);   // 封閉路徑用 n 表示回到起點的尖角
+    return [out, nc];
+  }
+  function smooth(pts, closed, corners){
+    if(SIMPLIFY && pts.length > 5){ [pts, corners] = simplifyPts(pts, closed, corners, SIMPLIFY); }
+    const n = pts.length; if(n < 2) return '';
+    const P = i => closed ? pts[(i + n) % n] : pts[Math.max(0, Math.min(n - 1, i))];
+    const isC = i => corners && corners.has((i + n) % n);
+    const f = v => Math.round(v * 100) / 100;
+    let d = `M${f(pts[0][0])} ${f(pts[0][1])}`;
+    const last = closed ? n : n - 1;
+    for(let i = 0; i < last; i++){
+      const p0 = P(i - 1), p1 = P(i), p2 = P(i + 1), p3 = P(i + 2);
+      const k = 0.18;
+      const c1 = isC(i) ? p1 : [p1[0] + (p2[0] - p0[0]) * k, p1[1] + (p2[1] - p0[1]) * k];
+      const c2 = isC(i + 1) ? p2 : [p2[0] - (p3[0] - p1[0]) * k, p2[1] - (p3[1] - p1[1]) * k];
+      d += `C${f(c1[0])} ${f(c1[1])} ${f(c2[0])} ${f(c2[1])} ${f(p2[0])} ${f(p2[1])}`;
+    }
+    return d + (closed ? 'Z' : '');
+  }
+  const mirror = pts => pts.map(p => [-p[0], p[1]]);
+  const lerp = (a, b, t) => a + (b - a) * t;
+  const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+
+  // ---------------- 單品屬性解讀 ----------------
+  const listOf = v => Array.isArray(v) ? v : (v ? [v] : []);
+  const has = (it, re) => re.test(it.name || '');
+  function gType(it){ return listOf(it.garmentType)[0] || (listOf(it.categories).includes('襯衫') ? '襯衫' : listOf(it.categories).includes('外套') ? '外套' : 'T恤'); }
+  function necks(it){ return listOf(it.neckline); }
+  function feats(it){ return listOf(it.features); }
+  function isShort(it){ return listOf(it.categories).includes('短袖Tee') || (it.size && it.size.sleeve && it.size.sleeve < 35); }
+  function isSleeveless(it){ return gType(it) === '背心' || has(it, /背心|無袖|tank|sleeveless|vest/i); }
+  function isHalfZip(it){ return gType(it) !== '外套' && (necks(it).includes('半拉鍊') || feats(it).includes('半拉鍊')); }
+  function isFrontOpen(it){
+    const t = listOf(it.garmentType);
+    return t.includes('外套') || t.includes('開襟衫') || t.includes('襯衫') || listOf(it.categories).includes('外套') || listOf(it.categories).includes('襯衫');
+  }
+  function isRibHem(it){ return it.hemShape === '羅紋下擺' || ['衛衣', '帽T', '針織衫'].includes(gType(it)); }
+
+  // ---------------- 解析一筆紀錄 → 結構（resolve）----------------
+  // ctx.colorHex(name)；ctx.find(id)
+  function resolve(entry, ctx){
+    if(ctx.resolve) return ctx.resolve(entry);   // 正式版：用主程式的單品與層次解讀
+    const items = (entry.itemIds || []).map(ctx.find).filter(Boolean).map(it => {
+      // 雙面穿：那天穿 B 面就換成另一面的顏色／花式
+      if(entry.sides && entry.sides[it.id] === 'B' && it.reverse) return { ...it, ...it.reverse };
+      return it;
+    });
+    const lm = entry.layerMap || {};
+    const cat = it => listOf(it.categories);
+    const slot = it => {
+      const c = cat(it);
+      if(c.includes('帽子')) return 'hat';
+      if(c.includes('鞋子')) return 'shoes';
+      if(c.includes('包包')) return 'bag';
+      if(c.includes('襪子')) return 'socks';
+      if(c.includes('長褲') || c.includes('短褲')) return 'bottom';
+      if(c.includes('飾品') || c.includes('配件')) return 'acc';
+      if(c.includes('外套')) return 'outer';
+      if(c.some(x => ['長袖Tee', '短袖Tee', '襯衫'].includes(x))) return 'top';
+      if(c.includes('內著')) return 'base';
+      return 'other';
+    };
+    const order = ['outer', 'mid', 'solo', 'inner'];
+    const uppers = items.filter(it => ['outer', 'top', 'base'].includes(slot(it))).map(it => {
+      let layer = lm[it.id];
+      if(!order.includes(layer)) layer = slot(it) === 'outer' ? 'outer' : slot(it) === 'base' ? 'inner' : (listOf(it.layers)[0] || 'solo');
+      return { it, layer };
+    }).sort((a, b) => order.indexOf(b.layer) - order.indexOf(a.layer));   // 由內到外
+    const pick = s => items.find(it => slot(it) === s);
+    return {
+      uppers,                                       // 由內到外
+      bottom: pick('bottom'), shoes: pick('shoes'), hat: pick('hat'), bag: pick('bag'), socks: pick('socks'),
+      forms: entry.forms || {}, fronts: entry.fronts || {},
+      virtualInner: entry.virtualInner || null,
+    };
+  }
+
+  // ---------------- 填色（含花紋）----------------
+  function makeFill(it, ctx, defs, lod, scale){
+    const cols = listOf(it.colors).map(ctx.colorHex).filter(Boolean);
+    const base = cols[0] || '#b9b2a4';
+    const pats = listOf(it.patterns);
+    const kind = ['直條紋', '橫條紋', '格紋', '千鳥格', '華夫格', '點點'].find(p => pats.includes(p));
+    if(!kind || lod === 'mini') return { fill: base, base };
+    const sub = cols[1] || (lum(base) > 0.55 ? mix(base, '#0f1b2d', 0.55) : mix(base, '#ffffff', 0.55));
+    const id = 'wfp' + (++ctx.seq);
+    const s = scale || 1;
+    let inner, w, h;
+    if(kind === '橫條紋'){ w = 3; h = 3.2 * s; inner = `<rect width="${w}" height="${h}" fill="${base}"/><rect y="${h * 0.55}" width="${w}" height="${h * 0.32}" fill="${sub}"/>`; }
+    else if(kind === '直條紋'){ w = 1.6; h = 3; inner = `<rect width="${w}" height="${h}" fill="${base}"/><rect width="${w * 0.32}" height="${h}" fill="${sub}"/>`; }
+    else if(kind === '華夫格'){ w = h = 1.4; inner = `<rect width="${w}" height="${h}" fill="${base}"/><path d="M0 0.05H${w}M0.05 0V${h}" stroke="${mix(base, lum(base) > 0.4 ? '#000' : '#fff', 0.14)}" stroke-width="0.18"/>`; }
+    else if(kind === '點點'){ w = h = 3; inner = `<rect width="3" height="3" fill="${base}"/><circle cx="1.5" cy="1.5" r="0.5" fill="${sub}"/>`; }
+    else { // 格紋：粗細兩組線，半透明疊出格子
+      w = h = 7.5;
+      inner = `<rect width="${w}" height="${h}" fill="${base}"/><rect x="0" width="2.4" height="${h}" fill="${sub}" opacity="0.55"/><rect y="0" width="${w}" height="2.4" fill="${sub}" opacity="0.55"/>` +
+              `<rect x="4.6" width="0.45" height="${h}" fill="${sub}" opacity="0.8"/><rect y="4.6" width="${w}" height="0.45" fill="${sub}" opacity="0.8"/>`;
+    }
+    defs.push(`<pattern id="${id}" patternUnits="userSpaceOnUse" width="${w}" height="${h}">${inner}</pattern>`);
+    return { fill: `url(#${id})`, base };
+  }
+  // 依底色決定描邊、皺褶與陰影色（深色衣服用淡淡的亮部，淺色衣服用暗部）
+  function tone(base){
+    const L = lum(base);
+    const dark = L < 0.2;
+    return {
+      stroke: dark ? mix(base, '#ffffff', 0.16) : mix(base, '#1b1712', 0.32),
+      fold: dark ? 'rgba(255,255,255,0.075)' : `rgba(30,20,10,${L > 0.8 ? 0.09 : 0.13})`,
+      seam: dark ? 'rgba(255,255,255,0.16)' : 'rgba(25,18,10,0.26)',
+      shadeId: dark ? 'wfShDark' : 'wfShLight',
+      dark, L,
+    };
+  }
+
+  // ---------------- 上身版型（topGeom）----------------
+  const FIT_DEF = {   // 沒填尺寸時的預設（平量 cm）
+    '標準': { S: 46, C: 54, L: 69 }, '寬鬆': { S: 54, C: 61, L: 72 }, 'Oversized': { S: 58, C: 66, L: 73 }, '': { S: 52, C: 60, L: 71 },
+  };
+  // 尺寸映射設定：平量尺寸 → 正面看到的寬度
+  //  top: 'ease'＝人台胸寬＋(衣服周長−人台胸圍)×k；'lin'＝胸寬×lin（第一版）
+  //  thigh: 'ease'＝人台大腿寬＋(褲管周長−人台大腿圍)×k；'lin'＝大腿寬×lin；hem＝褲口寬×hem
+  const MAP_DEF = { top: 'ease', topK: 0.26, topLin: 0.62, thigh: 'ease', thighK: 0.3, thighLin: 0.56, hem: 0.78 };
+  let MAP = MAP_DEF;
+  const BODY_CHEST_CIRC = 90, BODY_THIGH_CIRC = 54, BODY_THIGH_W = 16.4;   // 人台用的固定數值（非使用者）
+  function topProjHalf(C){
+    if(MAP.top === 'lin') return clamp(C * MAP.topLin, 34.5, 47) / 2;
+    return BODY.chestHalf + Math.max(0.6, (2 * C - BODY_CHEST_CIRC) * MAP.topK / 2);
+  }
+  function topGeom(it, layer, ctx, cinched){
+    const fd = FIT_DEF[it.fit] || FIT_DEF[''];
+    const sz = it.size || {};
+    const sleeveless = isSleeveless(it);
+    const short = !sleeveless && isShort(it);
+    let L = sz.len || fd.L;
+    if(!sz.len && it.garmentLen === '長版') L += 8;
+    if(!sz.len && it.garmentLen === '短版') L -= 7;
+    const C = sz.chest || (sz.shoulder ? sz.shoulder + 6 : fd.C);
+    let S = sz.shoulder || (it.shoulderType === '正肩' ? Math.min(46, C - 8) : C - 7);
+    if(it.shoulderType === '正肩') S = Math.min(S, 46);
+    const proj = topProjHalf(C);                      // 衣身正面投影半寬
+    const seamHalf = S / 2 * 0.98;
+    const SL = sz.sleeve || (short ? (it.fit === 'Oversized' ? 26 : 21) : 60);
+    // 袖子正面投影半寬：袖寬平量（沒填就由胸寬推估）× 0.33；至少比手臂粗一點
+    const sw = sz.sleeveW || C * 0.36;
+    const sleeveHalf = clamp(sw * 0.33, BODY.armR + 0.9, 9.6);
+    return { it, layer, L, C, S, proj, seamHalf, SL, sleeveHalf, short, sleeveless,
+      hemY: BODY.hpsY + L, armholeDepth: clamp(BODY.armpitY - BODY.hpsY + (C - 54) * 0.3, 12, 20),
+      outline: it.outline || 'H型', hem: cinched ? '收束下擺' : (it.hemShape || ''), rib: isRibHem(it),
+      boxy: it.proportion === 'Boxy', cinched };
+  }
+
+  // 手臂骨架固定（肩關節 → 手肘 → 手腕），衣服再寬也不移動
+  function armLine(side){
+    const B = BODY, s = side;
+    const J = [s * B.armJ[0], B.armJ[1]], E = [s * B.armE[0], B.armE[1]], W = [s * B.armW[0], B.armW[1]];
+    return { J, E, W, len1: Math.hypot(E[0] - J[0], E[1] - J[1]), len2: Math.hypot(W[0] - E[0], W[1] - E[1]) };
+  }
+  function armAt(a, s){   // 沿手臂距離 s（從肩關節起算）取點與法線
+    let p, dir;
+    if(s <= a.len1){ const t = s / a.len1; p = [lerp(a.J[0], a.E[0], t), lerp(a.J[1], a.E[1], t)]; dir = [a.E[0] - a.J[0], a.E[1] - a.J[1]]; }
+    else { const t = Math.min(1.25, (s - a.len1) / a.len2); p = [lerp(a.E[0], a.W[0], t), lerp(a.E[1], a.W[1], t)]; dir = [a.W[0] - a.E[0], a.W[1] - a.E[1]]; }
+    const m = Math.hypot(dir[0], dir[1]); dir = [dir[0] / m, dir[1] / m];
+    return { p, n: [dir[1], -dir[0]], dir };   // n：往畫面外側（右臂朝右）
+  }
+
+  // 衣身半邊外框（右半邊；x>0）
+  // cut：前襟開口 { gapTop, gapHem, closeY, vY, vHalf } —— 決定是閉合、V 字、部分扣合或全開
+  function torsoHalf(g, opts){
+    const o = opts || {};
+    const B = BODY;
+    const dep = o.depth || 0;                       // 外面還有幾層：裡面那件稍微往內、往下收
+    const t = 0.35 + clamp((g.C - 54) * 0.05, 0, 1.0) - dep * 0.25;   // 布料浮在肩上的厚度（寬鬆越多越厚）
+    const neckHalf = B.hpsX;
+    const hps = [neckHalf + 0.2, B.hpsY - 0.25 + dep * 0.2];
+    const sleeveless = g.sleeveless;
+    const drop = g.seamHalf - B.acrX;
+    const pts = [], corners = new Set();
+    const neckDip = o.neckDip != null ? o.neckDip : B.neckFrontY;
+    if(o.cut && o.cut.gapTop > 0){ pts.push([o.cut.gapTop, o.cut.topY != null ? o.cut.topY : neckDip]); corners.add(0); }
+    else if(o.cut && o.cut.vY){ pts.push([0, o.cut.vY]); corners.add(0); pts.push([o.cut.vHalf, B.hpsY + 0.6]); corners.add(1); }
+    else { pts.push([0, neckDip]); pts.push([neckHalf * 0.62, neckDip - 0.6]); }
+    pts.push(hps); corners.add(pts.length - 1);
+    // 肩頸：斜方肌的柔和曲線（不是直線），布料浮在身體上方 t 公分
+    pts.push([B.trapX, B.trapY - t]);
+    let sh;
+    if(sleeveless){
+      sh = [Math.min(g.seamHalf, B.acrX - 2.6), lerp(B.trapY, B.acrY, 0.6) - t];
+      pts.push(sh); corners.add(pts.length - 1);
+      pts.push([sh[0] + 1.4, sh[1] + 5.2]);
+      pts.push([Math.min(g.proj, B.chestHalf + 1.2) - 0.3, B.armpitY + 2.2]);
+    } else if(drop <= 1.2){
+      // 正肩／微落肩：接袖點在肩峰附近
+      sh = [Math.max(B.acrX - 0.6, g.seamHalf), B.acrY - t + Math.max(0, drop) * 0.8];
+      pts.push(sh); corners.add(pts.length - 1);
+    } else {
+      // 落肩：肩線越過肩峰後順著手臂圓弧往下，接袖點落在上臂，輪廓仍是人台的肩，不是更寬的骨架
+      const a = o.arm;
+      const pt = armAt(a, drop * 0.9);
+      sh = [pt.p[0] + pt.n[0] * g.sleeveHalf, pt.p[1] + pt.n[1] * g.sleeveHalf];
+      const acr = [B.acrX + 0.3, B.acrY - t];
+      pts.push(acr);
+      pts.push([lerp(acr[0], sh[0], 0.6) + 0.25 + t * 0.2, lerp(acr[1], sh[1], 0.4)]);
+      pts.push(sh); corners.add(pts.length - 1);
+    }
+    // 接袖處往下延伸一段（藏在袖子下面），避免袖子和衣身之間出現縫
+    if(!sleeveless){
+      const pt2 = armAt(o.arm, Math.max(0, drop > 1.2 ? drop * 0.9 : 0) + 8);
+      pts.push([pt2.p[0] + pt2.n[0] * (g.sleeveHalf - 1.5), pt2.p[1] + pt2.n[1] * (g.sleeveHalf - 1.5)]);
+      corners.add(pts.length - 1);   // 第六輪：袖下隱藏點當轉角，避免平滑時在腋下打結露出小洞
+    }
+    // 腋下 → 側身：從手臂下方出來，寬鬆衣服先微微外擴再垂落到下擺
+    const tw = g.proj;
+    const ua = sleeveless ? pts[pts.length - 1] : [tw - 0.6, B.armpitY + 1.5];
+    if(!sleeveless){ pts.push(ua); corners.add(pts.length - 1); }
+    let hemY = g.hemY;
+    let hemHalf = tw;
+    const ease = tw - B.chestHalf;
+    // 上衣蓋在褲子外面：下擺側邊至少要包住褲子的臀側（第四輪：手臂外展後這裡會露出來）
+    const hipX = Math.max(tw + ease * 0.08, B.hipHalf + 0.9, o.under || 0);
+    let midBulge = 0;
+    if(/A/.test(g.outline)) hemHalf = tw * 1.07;
+    if(/O型|繭/.test(g.outline)){ midBulge = 1.0; hemHalf = tw * 0.94; }
+    const sideAt = y => y < 80 ? lerp(tw, hipX, clamp((y - ua[1]) / (80 - ua[1]), 0, 1)) : hipX;
+    const midY = lerp(ua[1], hemY, 0.5);
+    if(g.cinched){
+      hemY -= 4;   // 抽繩收束：下擺往上縮約 4 cm（布料在收口上方蓬起）
+      pts.push([sideAt(midY) + 0.9 + midBulge, midY]);
+      pts.push([Math.max(sideAt(hemY - 4), B.hipHalf + 0.3) + 0.4, hemY - 4]);
+      pts.push([Math.max(tw * 0.84, B.hipHalf + 0.6), hemY]); corners.add(pts.length - 1);
+    } else if(g.hem === '羅紋下擺' || (g.rib && g.hem !== '直筒下擺' && g.hem !== '弧形下擺')){
+      const rb = Math.max(tw * 0.9, B.hipHalf + 0.6);
+      pts.push([sideAt(midY) + 0.4 + midBulge, midY]);
+      pts.push([Math.max(sideAt(hemY - 6), rb) + 0.3, hemY - 5.4]);
+      pts.push([rb, hemY - 4.8]); corners.add(pts.length - 1);
+      pts.push([rb, hemY]); corners.add(pts.length - 1);
+      hemHalf = rb;
+    } else if(g.hem === '弧形下擺'){
+      const hh = Math.max(hemHalf, hipX);
+      pts.push([sideAt(midY) + midBulge, midY]);
+      pts.push([hh, hemY - 5]); corners.add(pts.length - 1);
+      pts.push([hh * 0.6, hemY - 0.8]);
+      hemHalf = hh;
+    } else {
+      const hh = Math.max(hemHalf, hipX - 0.2);
+      pts.push([sideAt(midY) + midBulge, midY]);
+      pts.push([lerp(sideAt(hemY), hh, 0.6), hemY - 3]);
+      pts.push([hh, hemY]); corners.add(pts.length - 1);
+      if(g.hem === '開衩下擺'){ pts[pts.length - 1] = [hh, hemY - 3.2]; pts.push([hh - 0.5, hemY]); corners.add(pts.length - 1); }
+      hemHalf = hh;
+    }
+    if(o.cut && (o.cut.gapHem > 0)){
+      pts.push([o.cut.gapHem, hemY + 0.4]); corners.add(pts.length - 1);
+      if(o.cut.closeY){ pts.push([0, o.cut.closeY]); corners.add(pts.length - 1); }
+    } else pts.push([0, hemY + (g.hem === '弧形下擺' ? 1.2 : 0.3)]);
+    return { pts, corners, hemY, sh, ua, hemHalf, neckDip };
+  }
+  function fullPath(half){
+    // 右半邊＋鏡射左半邊組成一條閉合路徑（兩邊在前中心 x＝0 的點相接，不重複）
+    const R = half.pts.map((p, i) => ({ p, c: half.corners.has(i) }));
+    const L = R.map(o => ({ p: [-o.p[0], o.p[1]], c: o.c })).reverse();
+    if(Math.abs(R[R.length - 1].p[0]) < 1e-6) L.shift();
+    if(Math.abs(R[0].p[0]) < 1e-6) L.pop();
+    const all = R.concat(L);
+    return smooth(all.map(o => o.p), true, new Set(all.map((o, i) => o.c ? i : -1).filter(i => i >= 0)));
+  }
+  function halfPath(half, side){
+    const pts = side > 0 ? half.pts : mirror(half.pts);
+    return smooth(pts, true, half.corners);
+  }
+
+  // 袖子：沿手臂中心線取樣，左右偏移成一條管子；袖長大於手臂時在袖口堆積
+  // 袖子規格：起點（落肩）、終點（袖長，超過手臂就堆在袖口）、袖口寬；
+  // clamp＝外面那件長袖的規格：裡面的袖子不會比外面的寬或長（否則會從外套邊緣露出來）
+  // ---------------- 上肢（第三輪）----------------
+  // 手臂本身的正面半寬（人體，固定；s＝從肩關節沿手臂的距離）。袖子一定比這個寬，手也從這個寬度長出來
+  function armHalf(arm, s){
+    const sE = arm.len1, sW = arm.len1 + arm.len2;
+    const st = [[0, 4.3], [12, 4.3], [sE, 3.3], [sE + 7, 3.5], [sW, 2.35], [sW + 4, 2.35]];
+    return interpSt(st, s);
+  }
+  // 依站點平滑內插（smoothstep），讓袖管寬度變化是曲線而不是直線斜坡
+  function interpSt(st, s){
+    if(s <= st[0][0]) return st[0][1];
+    for(let i = 1; i < st.length; i++){
+      if(s <= st[i][0]){
+        const [s0, w0] = st[i - 1], [s1, w1] = st[i];
+        const t = (s - s0) / Math.max(1e-6, s1 - s0), e = t * t * (3 - 2 * t);
+        return w0 + (w1 - w0) * e;
+      }
+    }
+    return st[st.length - 1][1];
+  }
+  // 袖型分類：只用既有欄位（袖長、版型、肩線、服裝類型、品名），不新增資料欄位
+  function sleeveKind(g){
+    const it = g.it, t = gType(it), nm = it.name || '';
+    if(g.sleeveless) return 'none';
+    if(g.short) return 'short';
+    if(/balloon|氣球/i.test(nm)) return 'balloon';
+    if(g.rib || ['衛衣', '帽T', '針織衫'].includes(t) || feats(it).includes('束口')) return 'rib';
+    const drop = g.seamHalf - BODY.acrX;
+    if(drop > 3 && (it.fit === 'Oversized' || it.fit === '寬鬆')) return 'dropWide';
+    if(it.fit === '寬鬆' || it.fit === 'Oversized') return 'loose';
+    return 'straight';
+  }
+  const SLEEVE_LABEL = { straight: '一般直袖', loose: '寬鬆直袖', dropWide: '落肩寬袖', balloon: '氣球袖', rib: '羅紋／束口袖', short: '短袖', none: '無袖' };
+
+  // 袖子規格：肩峰、手肘、手腕固定；袖管外形用「站點寬度」獨立控制。
+  // 袖長大於手臂時：一般袖口最多蓋住手背上緣約 3 cm，多的布堆在袖口；羅紋／氣球袖由袖口卡在手腕，多的布在袖口上方鼓起。
+  // clamp＝外面那件長袖的規格：裡面的袖子不會比外面的寬或長
+  function sleeveSpec(g, arm, clampSpec){
+    const kind = sleeveKind(g);
+    const drop = g.seamHalf - BODY.acrX > 1.2 ? g.seamHalf - BODY.acrX : 0;
+    const s0 = drop * 0.9;
+    const sE = arm.len1, sW = arm.len1 + arm.len2;
+    const t = gType(g.it);
+    const s1 = s0 + g.SL * 0.97;                 // 袖子攤平的終點（未堆積）
+    const wT = Math.max(g.sleeveHalf, armHalf(arm, s0) + 0.9);
+    let st, sV, bunch = 0, cuffLen = 0, cuffHalf;
+    if(kind === 'short'){
+      sV = Math.max(s0 + 8, Math.min(s1, sE - 4));
+      // 短袖：袖口離開手臂、微微外張，露出自然的手臂
+      cuffHalf = Math.max(armHalf(arm, sV) + 1.5, wT * (g.it.fit === 'Oversized' ? 0.95 : 0.88));
+      st = [[s0, wT], [sV, cuffHalf]];
+    } else {
+      const jacket = t === '外套', shirt = t === '襯衫';
+      if(kind === 'rib' || kind === 'balloon'){
+        sV = Math.min(s1, sW + 1.0);
+        bunch = Math.max(0, s1 - sV);
+        cuffLen = kind === 'balloon' ? 4 : 4.5;
+        cuffHalf = t === '衛衣' || t === '帽T' ? 3.1 : 2.9;
+      } else {
+        const lim = sW + 1.5;
+        sV = s1 <= lim ? s1 : lim + Math.min(2.0, (s1 - lim) * 0.35);
+        bunch = Math.max(0, s1 - sV);
+        cuffLen = shirt ? 5 : 0;
+        cuffHalf = kind === 'straight' ? (jacket ? 4.4 : shirt ? 3.6 : 3.5)
+          : kind === 'loose' ? (jacket ? 4.8 : shirt ? 4.1 : 4.3)
+          : (jacket ? 5.1 : shirt ? 4.5 : 4.7);
+      }
+      const eK = { straight: 0.5, loose: 0.38, dropWide: 0.3, rib: 0.34, balloon: 0 }[kind];
+      const baseC = kind === 'rib' ? Math.max(4.3, cuffHalf + 1.4) : kind === 'balloon' ? wT : cuffHalf;
+      const wE = kind === 'balloon' ? wT * 0.98 : Math.max(armHalf(arm, sE) + 1.3, lerp(wT, baseC, eK));
+      st = [[s0, wT], [lerp(s0, sE, 0.45), lerp(wT, wE, 0.55)], [sE, wE]];
+      if(kind === 'rib'){
+        const blouse = Math.max(wE * 0.8, cuffHalf + 1.3) + Math.min(0.5, bunch * 0.1);
+        st.push([sV - cuffLen - 4, blouse], [sV - cuffLen - 0.9, blouse * 0.9], [sV - cuffLen, cuffHalf + 0.35], [sV, cuffHalf]);
+      } else if(kind === 'balloon'){
+        const peak = Math.max(wT * 1.04, 6.4);
+        st.push([sW - 10, peak], [sV - cuffLen - 3.2, peak * 0.9], [sV - cuffLen - 0.5, cuffHalf + 1.2], [sV - cuffLen, cuffHalf + 0.3], [sV, cuffHalf]);
+      } else if(shirt){
+        st.push([sV - cuffLen - 0.6, cuffHalf + 0.5 + Math.min(0.5, bunch * 0.15)], [sV - cuffLen, cuffHalf + 0.05], [sV, cuffHalf]);
+      } else {
+        st.push([sV, cuffHalf]);
+      }
+      st = st.filter((p, i) => i === 0 || p[0] > st[0][0] + 0.5);
+      st.sort((a, b) => a[0] - b[0]);
+    }
+    const spec = { kind, s0, s1: sV, sRaw: s1, st, bunch, cuffLen, cuffHalf, short: kind === 'short', sleeveHalf: wT, clamp: null,
+      ribCuff: kind === 'rib' || kind === 'balloon', armRef: arm };
+    if(clampSpec && !clampSpec.short){
+      spec.s1 = Math.min(spec.s1, clampSpec.s1 - 0.4);
+      spec.clamp = clampSpec;
+      if(spec.bunch > 0) spec.bunch = Math.min(spec.bunch, 1.5);
+    }
+    return spec;
+  }
+  function sleeveW(sp, s){
+    let w = interpSt(sp.st, s);
+    // 布料不會比手臂細（羅紋袖口貼著手腕，可以比較貼）
+    const minW = armHalf(sp.armRef, s) + (sp.ribCuff && s > sp.s1 - sp.cuffLen - 0.1 ? 0.5 : 0.8);
+    w = Math.max(w, minW);
+    if(sp.clamp) w = Math.min(w, sleeveW(sp.clamp, s) - 0.35);
+    return Math.max(1.2, w);
+  }
+  function sleevePath(g, arm, side, sh, ua, sp){
+    const { s0, s1, cuffHalf, bunch, ribCuff } = sp;
+    // 取樣：均勻 2.6 cm 一點，再加上每個站點（袖口收束處才不會被抹平）
+    const ss = [];
+    for(let x = s0; x < s1; x += 2.6) ss.push(x);
+    sp.st.forEach(p => { if(p[0] > s0 + 0.3 && p[0] < s1 - 0.3) ss.push(p[0]); });
+    ss.push(s1); ss.sort((a, b) => a - b);
+    const S = ss.filter((x, i) => i === 0 || x - ss[i - 1] > 0.35);
+    const N = S.length - 1, outer = [], inner = [];
+    const cuffIdx = new Set();
+    S.forEach((x, i) => {
+      const a = armAt(arm, x);
+      const w = sleeveW(sp, x);
+      const n = [a.n[0] * side, a.n[1] * side];
+      outer.push([a.p[0] + n[0] * w, a.p[1] + n[1] * w]);
+      inner.push([a.p[0] - n[0] * w, a.p[1] - n[1] * w]);
+      if(sp.cuffLen && Math.abs(x - (s1 - sp.cuffLen)) < 0.4) cuffIdx.add(i);
+    });
+    outer[0] = sh.slice();
+    inner[0] = [inner[0][0], inner[0][1] + 2.4];
+    // 袖口：中間微微往下彎（布料有厚度），短袖外側略低
+    const pts = outer.concat(inner.slice().reverse());
+    const corners = new Set([0, N, N + 1, pts.length - 1]);
+    cuffIdx.forEach(i => { corners.add(i); corners.add(pts.length - 1 - i); });
+    const end = armAt(arm, s1);
+    const capPt = [sh[0] - side * 6.5, sh[1] - 2.8];   // 第六輪：補片往肩膀多蓋一點，接袖處不留縫
+    const fillPts = pts.concat([capPt]);
+    const fc = new Set([0, N, N + 1, pts.length - 1, pts.length]);   // 第六輪：肩點、補片點都當轉角，避免平滑時在肩點打結露出小洞
+    cuffIdx.forEach(i => { fc.add(i); fc.add(pts.length - 1 - i); });
+    const edge = smooth(pts, false, corners);
+    // 第五輪：外側輪廓＋袖口開口才描邊；內側輪廓只在衣身下擺以下才描（在衣身範圍內和衣身融成一片）
+    const edgeOut = smooth(outer.concat([inner[N]]), false, new Set([0, N, N + 1]));
+    // 手腕附近的袖口片段（從手腕上方 5 cm 到袖口）：手畫完之後再蓋一次，被長袖遮住的手就不會露出來
+    let cuffD = null, cuffEdge = null;
+    const sW = arm.len1 + arm.len2;
+    if(!sp.short && s1 > sW - 2){
+      const k = Math.max(1, S.findIndex(x => x >= sW - 5));
+      const cp = outer.slice(k).concat(inner.slice(k).reverse());
+      const cc = new Set([0, N - k, N - k + 1, cp.length - 1]);
+      cuffIdx.forEach(i => { if(i >= k){ cc.add(i - k); cc.add(cp.length - 1 - (i - k)); } });
+      cuffD = smooth(cp, true, cc); cuffEdge = smooth(cp, false, cc);
+    }
+    return { d: smooth(pts, true, corners), fillD: smooth(fillPts, true, fc), edge, edgeOut, s0, s1, end, cuffHalf, bunch, ribCuff, outer, inner, kind: sp.kind, cuffLen: sp.cuffLen, S, cuffD, cuffEdge };
+  }
+
+  // ---------------- 下身版型（pantsGeom）----------------
+  function pantsGeom(it, cinched){
+    const B = BODY;
+    const sz = it.size || {};
+    const short = listOf(it.categories).includes('短褲');
+    const fit = it.fit || '寬鬆';
+    const ol = it.outline || '直筒';
+    const thighFlat = sz.thigh || (short ? 36 : (fit === 'Oversized' ? 41 : fit === '寬鬆' ? 35 : 30) + (/繭/.test(ol) ? 4 : 0));
+    const hemFlat = sz.legOpen || (short ? 32 : ol === '錐形' ? 17.5 : ol === '微錐' ? 19.5 : ol === '繭型' ? 20 : fit === 'Oversized' ? 25 : 23);
+    const len = sz.len || (short ? 52 : it.garmentLen === '長版' ? 106 : 99);
+    // 平量 → 正面寬（單腳）
+    const thigh = MAP.thigh === 'lin' ? thighFlat * MAP.thighLin : BODY_THIGH_W + Math.max(0, 2 * thighFlat - BODY_THIGH_CIRC) * MAP.thighK;
+    let hem = hemFlat * (short ? 0.62 : MAP.hem);
+    let knee, calf;
+    if(/繭/.test(ol)){ knee = Math.max(thigh * 1.05, hem * 1.3); calf = lerp(knee, hem, 0.42); }
+    else if(ol === '錐形'){ knee = lerp(thigh, hem, 0.5); calf = lerp(knee, hem, 0.55); }
+    else if(ol === '微錐'){ knee = lerp(thigh, hem, 0.36); calf = lerp(knee, hem, 0.5); }
+    else if(/A/.test(ol)){ knee = hem; calf = hem; }
+    else { knee = Math.max(hem * 1.02, thigh * 0.9); calf = lerp(knee, hem, 0.55); }   // 直筒
+    let hemY = B.waistY + len * 0.985;   // 褲長（含腰頭）從腰線往下量
+    let stack = 0, frontY = hemY;
+    const contact = 161.0;               // 鞋面（腳背）高度：褲口碰到這裡就開始堆積
+    if(!short && hemY > contact){ stack = hemY - contact; frontY = contact + 0.2; hemY = Math.min(hemY, 165.2); }
+    if(cinched && !short){ hem = Math.min(hem, 12.6); hemY = Math.min(hemY, 159.4); frontY = hemY; stack = 0; }
+    const crotchY = B.crotchY + (/繭/.test(ol) || fit === 'Oversized' ? 2.2 : 0.6);
+    return { it, short, thigh, knee, calf, hem, hemY, frontY, stack, crotchY, cinched, ol, thighFlat, hemFlat, len,
+      pleats: feats(it).includes('打褶') || /hakama|tuck|pleat|打褶|打摺/i.test(it.name || ''),
+      cargo: (it.bottomType === '工裝褲' || /cargo|工裝/i.test(it.name || '')) || (feats(it).includes('口袋') && it.bottomType === '機能褲') };
+  }
+  // 褲管：沿固定的腿骨中心線，用寬度剖面（大腿→膝→小腿→褲口）畫出平滑曲線
+  function legPath(p, side){
+    const B = BODY;
+    const segY = [B.legHip[1], B.legKnee[1], B.legAnkle[1]], segX = [B.legHip[0], B.legKnee[0], B.legAnkle[0]];
+    const c = y => side * (y <= segY[1] ? lerp(segX[0], segX[1], clamp((y - segY[0]) / (segY[1] - segY[0]), 0, 1)) : lerp(segX[1], segX[2], clamp((y - segY[1]) / (segY[2] - segY[1]), 0, 1)));
+    const ss = t => t * t * (3 - 2 * t);
+    const yT = p.crotchY + 3;
+    const yK = p.short ? lerp(yT, p.hemY, 0.65) : (/繭/.test(p.ol) ? B.kneeY + 3 : B.kneeY);
+    const yC = p.short ? yK : Math.min(B.kneeY + 17, p.hemY - 6);
+    const ctrl = p.short ? [[yT, p.thigh], [p.hemY, p.hem]] : [[yT, p.thigh], [yK, p.knee], [yC, p.calf], [p.hemY, p.hem]];
+    const wAt = y => {
+      if(y <= ctrl[0][0]) return ctrl[0][1] / 2;
+      for(let i = 0; i < ctrl.length - 1; i++){
+        const [y0, w0] = ctrl[i], [y1, w1] = ctrl[i + 1];
+        if(y <= y1) return lerp(w0, w1, ss(clamp((y - y0) / (y1 - y0), 0, 1))) / 2;
+      }
+      return ctrl[ctrl.length - 1][1] / 2;
+    };
+    const outerHipX = Math.max(B.hipHalf + 0.8, Math.abs(c(yT)) + p.thigh / 2 - 0.4);
+    const pts = [[0, B.waistY], [side * (B.hipHalf - 0.8), B.waistY], [side * (outerHipX - 0.3), 78], [side * outerHipX, p.crotchY - 2]];
+    const corners = new Set([0, 1]);
+    // 外側：從臀部往下取樣
+    const ys = [];
+    for(let y = yT + 4; y < p.hemY - 3; y += 7) ys.push(y);
+    ys.forEach(y => pts.push([c(y) + side * wAt(y), y]));
+    if(p.cinched && !p.short) pts.push([c(p.hemY - 4.5) + side * (wAt(p.hemY - 4.5) + 1.4), p.hemY - 4.2]);
+    // 褲口：碰到鞋面時中間被腳背撐高（往上彎），兩側垂得較低
+    const hemOut = [c(p.hemY) + side * p.hem / 2, p.hemY];
+    pts.push(hemOut); corners.add(pts.length - 1);
+    if(p.frontY < p.hemY - 0.5) pts.push([c(p.hemY), p.frontY]);
+    const minIn = y => lerp(0.35, p.short ? 1.8 : 1.1, clamp((y - p.crotchY) / (p.hemY - p.crotchY), 0, 1));
+    const hemInX = c(p.hemY) - side * p.hem / 2;
+    pts.push([side > 0 ? Math.max(minIn(p.hemY), hemInX) : Math.min(-minIn(p.hemY), hemInX), p.hemY]); corners.add(pts.length - 1);
+    if(p.cinched && !p.short){ const y = p.hemY - 4.5; const x = c(y) - side * (wAt(y) + 1.1); pts.push([side > 0 ? Math.max(minIn(y), x) : Math.min(-minIn(y), x), p.hemY - 4.2]); }
+    [...ys].reverse().forEach(y => { const x = c(y) - side * wAt(y); pts.push([side > 0 ? Math.max(minIn(y), x) : Math.min(-minIn(y), x), y]); });
+    pts.push([side * 0.3, p.crotchY]); corners.add(pts.length - 1);
+    return { d: smooth(pts, true, corners), wAt, c, kneeY: yK, outerHipX };
+  }
+
+  // ---------------- 主繪圖 ----------------
+  function render(entry, ctx, opts){
+    const o = opts || {};
+    const lod = o.lod || 'full';      // full／card／mini
+    const detail = lod === 'full', card = lod !== 'mini';
+    SIMPLIFY = lod === 'mini' && !o.precise ? 0.35 : 0;   // 只簡化日曆小圖（公差約 0.08 px）
+    ctx.seq = ctx.seq || 0;
+    BODY = makeBody(o.heads || 7);
+    // 上肢站姿（第四輪）：肩關節固定；上臂從垂直線往外 armAbd 度；手肘微彎 elbowFlex 度
+    // （正面看前臂會稍微變短，並往大腿方向收回 3 度，手掌朝向大腿外側）。所有單品共用同一套骨架。
+    {
+      const abd = (o.armAbd != null ? o.armAbd : POSE_DEF.abd) * Math.PI / 180;
+      const flex = (o.elbowFlex != null ? o.elbowFlex : POSE_DEF.flex);
+      const fa = abd - (flex > 0 ? 3 : 0) * Math.PI / 180;
+      const up = 28.6, fore = 24.2 * Math.cos(flex * Math.PI / 180);
+      const J = BODY.armJ;
+      BODY.armE = [J[0] + up * Math.sin(abd), J[1] + up * Math.cos(abd)];
+      BODY.armW = [BODY.armE[0] + fore * Math.sin(fa), BODY.armE[1] + fore * Math.cos(fa)];
+      BODY.foreAng = fa * 180 / Math.PI;
+    }
+    MAP = Object.assign({}, MAP_DEF, o.map || {});
+    const DY = BODY.hpsY - 29.4;   // 領子等細節以第一版座標畫，再整體平移到這個人台的頸側點
+    const defs = [];
+    const R = resolve(entry, ctx);
+    let s = '';
+    const B = BODY;
+
+    // 上身：由外往內決定寬度上限（裡面那件不會比外面那件寬）
+    const layers = R.uppers.map(u => {
+      const cinched = R.forms[u.it.id] === 'C' && (ctx.cinchable ? ctx.cinchable(u.it) : u.it.cinchable);
+      return { ...u, g: topGeom(u.it, u.layer, ctx, cinched) };
+    });
+    if(R.virtualInner && layers.length) layers.unshift({ it: { name: '虛擬內搭', colors: [R.virtualInner], categories: ['內著', '短袖Tee'], fit: '標準' }, layer: 'inner', virtual: true, g: null });
+    layers.forEach(l => { if(!l.g) l.g = topGeom(l.it, 'inner', ctx, false); });
+    for(let i = layers.length - 2; i >= 0; i--){
+      const out = layers.slice(i + 1).filter(x => !x.g.sleeveless);
+      const outerAll = layers[i + 1].g;
+      const g = layers[i].g;
+      g.proj = Math.min(g.proj, outerAll.proj - 0.8);
+      // 外面那件抽繩收束時，裡面沒收束的那件不跟著收進去：照自己的衣長垂下（比收束後的下擺長就會露出）
+      if(out.length){ const og = out[0].g; g.sleeveHalf = Math.min(g.sleeveHalf, og.sleeveHalf - 0.5); g.seamHalf = Math.min(g.seamHalf, og.seamHalf - 1); }
+    }
+    const arms = { r: armLine(1), l: armLine(-1) };   // 手臂骨架固定，不隨衣服寬度移動
+    // 袖子規格：由外往內算，裡面那件受外面最近一件有袖上衣限制
+    for(let i = layers.length - 1; i >= 0; i--){
+      const l = layers[i];
+      if(l.g.sleeveless) continue;
+      const outerSleeved = layers.slice(i + 1).find(x => !x.g.sleeveless);
+      l.spec = { 1: sleeveSpec(l.g, arms.r, outerSleeved && outerSleeved.spec[1]), '-1': sleeveSpec(l.g, arms.l, outerSleeved && outerSleeved.spec[-1]) };
+    }
+
+    // 包包類型
+    const bagT = R.bag && ctx.bagType ? ctx.bagType(R.bag) : R.bag ? (listOf(R.bag.types).includes('托特包') || /tote|托特/i.test(R.bag.name || '') ? 'tote'
+      : listOf(R.bag.types).includes('弓箭包') || /弓箭|sling/i.test(R.bag.name || '') ? 'sling'
+      : /後背|backpack/i.test(R.bag.name || '') ? 'back' : 'cross') : null;
+
+    // --- 連帽：帽子堆在頸後（最先畫） ---
+    const outerHood = layers.find(l => l.layer !== 'inner' && necks(l.it).includes('連帽') && !l.virtual);
+    if(outerHood && card){
+      const f = makeFill(outerHood.it, ctx, defs, lod);
+      const tn = tone(f.base);
+      const hd = `M-12.8 33.8 C-13.8 26.4 -10.6 21.6 -6 21 L6 21 C10.6 21.6 13.8 26.4 12.8 33.8 Z`;
+      s += `<g transform="translate(0 ${DY})"><path d="${hd}" fill="${f.fill}" stroke="${tn.stroke}" stroke-width="0.3"/><path d="${hd}" fill="url(#wfShDark2)"/></g>`;
+    }
+
+    // --- 腿（皮膚）、襪子 ---
+    const P = R.bottom ? pantsGeom(R.bottom, R.forms[R.bottom.id] === 'C' && (ctx.cinchable ? ctx.cinchable(R.bottom) : R.bottom.cinchable)) : null;
+    const skinLeg = side => {
+      const h = B.legHip, k = B.legKnee, a = B.legAnkle;
+      return `<path d="${smooth([[side * (h[0] - 5.6), h[1]], [side * (h[0] + 6.6), h[1] - 2], [side * (k[0] + 4.4), k[1]], [side * (k[0] + 4.2), k[1] + 12], [side * (a[0] + 2.6), a[1]], [side * (a[0] - 2.4), a[1]], [side * (k[0] - 4.0), k[1] + 12], [side * (k[0] - 4.2), k[1]]], true)}" fill="${B.skin}" stroke="${B.skinShade}" stroke-width="0.2"/>`;
+    };
+    s += skinLeg(1) + skinLeg(-1);
+    // 襪子：褲口在鞋口上方（九分褲、短褲）才看得到
+    const sockTop = P && !P.short ? P.hemY - 0.5 : 150.5;
+    if(!P || P.short || P.hemY < 158.4){
+      const sc = R.socks ? (ctx.colorHex(listOf(R.socks.colors)[0]) || '#eee') : '#f2f0ea';
+      [1, -1].forEach(side => { const x = side * B.legAnkle[0]; s += `<path d="${smooth([[x - 2.7, sockTop], [x + 2.7, sockTop], [x + 2.9, 160.5], [x - 2.9, 160.5]], true, new Set([0, 1, 2, 3]))}" fill="${sc}" stroke="${tone(sc).stroke}" stroke-width="0.22"/>`; });
+    }
+
+    // --- 鞋子：完整鞋子先畫，褲子之後再把「鞋頭＋鞋底」補畫在褲口前面 ---
+    const SH = shoes(R.shoes, ctx, defs, detail);
+    s += SH.full;
+
+    // --- 褲子 ---
+    if(P){
+      const f = makeFill(P.it, ctx, defs, lod, 1);
+      const tn = tone(f.base);
+      [-1, 1].forEach(side => {
+        const lg = legPath(P, side);
+        s += `<path d="${lg.d}" fill="${f.fill}" stroke="${tn.stroke}" stroke-width="0.32" stroke-linejoin="round"/>`;
+        s += `<path d="${lg.d}" fill="url(#${tn.shadeId})"/>`;
+        if(card){
+          // 褲管直向長皺褶（褲子越寬，皺褶越明顯）
+          const cx = lg.c(118);
+          const w = Math.max(P.thigh, P.knee) / 2;
+          const fold = (x0, y0, x1, y1, wd) => `<path d="M${x0} ${y0} Q${(x0 + x1) / 2 + wd} ${(y0 + y1) / 2} ${x1} ${y1} Q${(x0 + x1) / 2 - wd * 0.2} ${(y0 + y1) / 2} ${x0} ${y0} Z" fill="${tn.fold}"/>`;
+          if(!P.short){
+            s += fold(cx + side * w * 0.15, 102, lg.c(P.hemY - 2) + side * P.hem * 0.12, P.hemY - 2, side * 1.1);
+            if(w > 12) s += fold(cx - side * w * 0.45, 108, lg.c(P.hemY - 3) - side * P.hem * 0.25, P.hemY - 6, -side * 0.9);
+            // 膝蓋橫向皺（錐形／繭型）
+            if(detail && (/錐|繭/.test(P.ol) || P.cinched)) s += `<path d="M${cx - side * w * 0.6} ${B.kneeY + 2} q${side * w * 0.5} -2.2 ${side * w * 1.1} 0.6" stroke="${tn.fold}" stroke-width="0.7" fill="none" stroke-linecap="round"/>`;
+            // 褲口堆積（褲長大於腿長）
+            const n = Math.min(4, Math.round(P.stack / 2.4));
+            for(let i = 0; i < n && detail; i++){
+              const y = P.frontY - 2.0 - i * 2.5, hw = P.hem / 2 + 0.3;
+              s += `<path d="M${lg.c(y) - hw} ${y + 0.4} q${hw} ${-1.1 - (i % 2) * 0.5} ${hw * 2} ${0.2}" stroke="${tn.seam}" stroke-width="0.32" fill="none" stroke-linecap="round" opacity="0.8"/>`;
+            }
+            if(P.cinched && detail){
+              const y = P.hemY - 1.3;
+              s += `<path d="M${lg.c(y) - P.hem / 2} ${y} h${P.hem}" stroke="${tn.seam}" stroke-width="0.35"/>`;
+              for(let i = 0; i < 3; i++) s += `<path d="M${lg.c(y) - P.hem / 2 + 1 + i * 2.2} ${y - 1} l0.8 -3.4" stroke="${tn.fold}" stroke-width="0.5"/>`;
+            }
+          }
+          // 打褶：腰下方褶線（被上衣蓋住的部分自然看不到）
+          if(P.pleats && detail){
+            [2.4, 5.4].forEach(dx => { s += `<path d="M${side * (BODY.legC0 - 1.5 + dx * 0.6)} 80 Q${side * (BODY.legC0 - 0.8 + dx * 0.8)} 104 ${lg.c(128) + side * (dx - 3) * 0.6} 130" stroke="${tn.seam}" stroke-width="0.28" fill="none" opacity="0.75"/>`; });
+          }
+          // 工裝口袋
+          if(P.cargo && detail){
+            const px = side * (lg.c(108) + side * Math.max(P.thigh, P.knee) * 0.22);
+            const x = side > 0 ? lg.c(110) + w * 0.15 : lg.c(110) - w * 0.15 - 7.5;
+            s += `<rect x="${x}" y="104" width="7.5" height="10" rx="1" fill="${f.fill}" stroke="${tn.seam}" stroke-width="0.3"/>`;
+            s += `<path d="M${x - 0.3} 105.8 h8.1" stroke="${tn.seam}" stroke-width="0.3"/>`;
+            void px;
+          }
+        }
+      });
+      // 中間分腿線
+      if(card && !P.short) s += `<path d="M0 ${P.crotchY + 1} L0 ${P.crotchY + 0.2}" stroke="${tone(f.base).seam}" stroke-width="0.3"/>`;
+      // 鞋頭往前伸，正面看會在褲口前方：褲口碰到鞋面時補畫鞋頭與鞋底
+      if(P.hemY > 158.4 && !P.short) s += SH.toe;
+    }
+
+    // --- 手臂皮膚與手 ---
+    // 手：永遠接在固定的手腕座標上（不會因袖長或袖寬移動），長度 B.handLen。
+    // 自然下垂時掌心朝大腿，正面看到的是手的側面：手腕 → 手背略鼓 → 指節 → 指尖微向內收；拇指在內側前方。
+    // 先畫手、再畫袖子，被長袖遮住的部分自然看不到。
+    const handLen = o.handLen || B.handLen;
+    const hand = (side, holding) => {
+      const a = arms[side > 0 ? 'r' : 'l'];
+      const d = side, x = a.W[0], y = a.W[1], L = handLen;
+      const wo = armHalf(a, a.len1 + a.len2), wi = wo - 0.25;   // 和手腕同寬接上
+      const rot = -d * (B.foreAng || 0);
+      const wrapH = str => rot ? `<g transform="rotate(${rot.toFixed(2)} ${x.toFixed(2)} ${y.toFixed(2)})">${str}</g>` : str;
+      if(holding){
+        // 握提把：手指彎起，正面看是較短、圓的拳形；提把從指縫間穿過
+        const pts = [[x + d * wo, y - 2.2], [x + d * (wo + 0.5), y + 3.5], [x + d * (wo + 0.6), y + 7.2], [x + d * 1.4, y + 10.2], [x - d * 1.3, y + 10], [x - d * (wi + 0.4), y + 7], [x - d * (wi + 0.9), y + 3.6], [x - d * wi, y - 2.2]];
+        const fill = smooth(pts, true, new Set([0, pts.length - 1]));
+        const edge = smooth(pts, false, new Set([0, pts.length - 1]));
+        const thumb = [[x - d * (wi + 0.2), y + 2], [x - d * (wi + 1.3), y + 4.2], [x - d * (wi + 0.9), y + 6.6], [x - d * 0.6, y + 6.4]];
+        return wrapH(`<path d="${fill}" fill="${B.skin}"/><path d="${edge}" fill="none" stroke="${B.skinShade}" stroke-width="0.25"/>` +
+          `<path d="${smooth(thumb, false)}" fill="none" stroke="${B.skinShade}" stroke-width="0.25"/>` +
+          (detail ? `<path d="M${x - d * 1.6} ${y + 7.8} q${d * 1.6} 0.8 ${d * 3.4} 0" stroke="${B.skinShade}" stroke-width="0.25" fill="none"/>` : ''));
+      }
+      const pts = [[x + d * wo, y - 2.2], [x + d * (wo + 0.3), y + L * 0.3], [x + d * (wo + 0.2), y + L * 0.58], [x + d * (wo - 0.5), y + L * 0.86], [x + d * 0.2, y + L], [x - d * (wi - 0.8), y + L * 0.9], [x - d * (wi - 0.1), y + L * 0.6], [x - d * wi, y + L * 0.2], [x - d * wi, y - 2.2]];
+      const fill = smooth(pts, true, new Set([0, pts.length - 1]));
+      const edge = smooth(pts, false, new Set([0, pts.length - 1]));
+      // 拇指：從手腕內側長出，貼著手掌，指尖約在手長一半
+      const thumb = [[x - d * (wi - 0.1), y + L * 0.12], [x - d * (wi + 0.45), y + L * 0.27], [x - d * (wi + 0.3), y + L * 0.42], [x - d * (wi - 0.7), y + L * 0.48]];
+      return wrapH(`<path d="${fill}" fill="${B.skin}"/><path d="${edge}" fill="none" stroke="${B.skinShade}" stroke-width="0.25"/>` +
+        `<path d="${smooth(thumb, false)}" fill="${B.skin}" stroke="${B.skinShade}" stroke-width="0.25"/>` +
+        (detail ? `<path d="M${x + d * (wo - 1.1)} ${y + L * 0.52} q${-d * 0.2} ${L * 0.2} ${-d * 0.9} ${L * 0.34}" stroke="${B.skinShade}" stroke-width="0.22" fill="none" opacity="0.8"/>` : ''));
+    };
+    const armSkin = (side, from) => {
+      const a = arms[side > 0 ? 'r' : 'l'];
+      const sW = a.len1 + a.len2;
+      let ss = [12, a.len1 - 3, a.len1, a.len1 + 7, sW - 6, sW];
+      if(from != null){
+        ss = from < 8 ? ss.slice() : [from].concat(ss.filter(x => x > from + 1));
+        const innFrom = from < 8 ? 14 : from;   // 無袖：內側從腋下以下才開始
+        const out = [], inn = [];
+        ss.forEach(x => { const p = armAt(a, x), w = armHalf(a, x), n = [p.n[0] * side, p.n[1] * side];
+          out.push([p.p[0] + n[0] * w, p.p[1] + n[1] * w]);
+          if(x >= innFrom - 0.01) inn.push([p.p[0] - n[0] * (w - 0.3), p.p[1] - n[1] * (w - 0.3)]); });
+        if(from < 8){
+          const p = armAt(a, innFrom), w = armHalf(a, innFrom), n = [p.n[0] * side, p.n[1] * side];
+          inn.unshift([p.p[0] - n[0] * (w - 0.3), p.p[1] - n[1] * (w - 0.3)]);
+          inn.unshift([side * (B.chestHalf + 0.5), B.armpitY + 3.6]);   // 沿著袖襱底部收口，不蓋住背心肩帶
+        }
+        const outS = out.slice();   // 描邊從上臂開始；肩頭只填色，和肩膀皮膚融在一起
+        if(from < 8) out.unshift([side * B.deltX, B.deltY]);   // 無袖：從肩頭開始，和肩膀皮膚連成一條線
+        const pts = out.concat(inn.reverse());
+        const cs = new Set([0, out.length - 1, out.length, pts.length - 1]);
+        return `<path d="${smooth(pts, true, cs)}" fill="${B.skin}"/><path d="${smooth(outS, false)}" fill="none" stroke="${B.skinShade}" stroke-width="0.22"/><path d="${smooth(inn.slice().reverse(), false)}" fill="none" stroke="${B.skinShade}" stroke-width="0.22"/>`;
+      }
+      const out = [], inn = [];
+      ss.forEach(x => { const p = armAt(a, x), w = armHalf(a, x), n = [p.n[0] * side, p.n[1] * side];
+        out.push([p.p[0] + n[0] * w, p.p[1] + n[1] * w]); inn.push([p.p[0] - n[0] * (w - 0.3), p.p[1] - n[1] * (w - 0.3)]); });
+      out.unshift([side * B.deltX, B.deltY]);
+      inn.unshift([a.J[0] - side * 2.4, a.J[1] + 6]);
+      const pts = out.concat(inn.reverse());
+      return `<path d="${smooth(pts, true, new Set([0, out.length - 1, out.length, pts.length - 1]))}" fill="${B.skin}" stroke="${B.skinShade}" stroke-width="0.22"/>`;
+    };
+    // 有袖子時，上臂上段一定在袖子裡：不畫，避免肩點的縫隙露出一點皮膚
+    const anySleeve = layers.some(l => !l.g.sleeveless);
+    s += anySleeve ? armSkin(1, 10) + armSkin(-1, 10) : armSkin(1) + armSkin(-1);
+    const tote0 = R.bag && (listOf(R.bag.types).includes('托特包') || /tote|托特/i.test(R.bag.name || ''));
+    const handFront = {};
+    [1, -1].forEach(side => {
+      const a = arms[side > 0 ? 'r' : 'l'], sW = a.len1 + a.len2;
+      const ls = layers.filter(l => !l.g.sleeveless).pop();
+      const sp = ls && ls.spec[side];
+      handFront[side] = !!(sp && !sp.short && sp.s1 >= sW - 2);
+      if(!handFront[side] && !(tote0 && side > 0)) s += hand(side, false);
+    });
+    // 肩膀皮膚（無袖、背心才看得到）
+    if(!layers.some(l => !l.g.sleeveless)){
+      const sk = [[B.hpsX, B.hpsY], [B.trapX, B.trapY], [B.acrX, B.acrY], [B.deltX, B.deltY], [B.deltX - 0.4, B.armpitY], [-(B.deltX - 0.4), B.armpitY], [-B.deltX, B.deltY], [-B.acrX, B.acrY], [-B.trapX, B.trapY], [-B.hpsX, B.hpsY]];
+      s += `<path d="${smooth(sk, true, new Set([4, 5]))}" fill="${B.skin}"/>`;
+    }
+    const tote = bagT === 'tote';
+    const handsLater = [];   // 手在上衣畫完之後才畫，位置接在袖口下
+
+    // --- 頭、脖子、頭髮 ---
+    s += head(R.hat, ctx, defs, detail, card);
+
+    // --- 上身：由內到外 ---
+    const frontOf = l => R.fronts[l.it.id] || null;
+    const cuffTop = { 1: '', '-1': '' };
+    let lastTorso = null;
+    const sleeveCover = { 1: 0, '-1': 0 };
+    layers.forEach((l, idx) => {
+      const g = l.g;
+      const it = l.it;
+      const f = makeFill(it, ctx, defs, lod, 1);
+      const tn = tone(f.base);
+      const stroke = `stroke="${tn.stroke}" stroke-width="0.32" stroke-linejoin="round"`;
+      const t = gType(it);
+      const frontable = !l.virtual && isFrontOpen(it) && t !== '背心' || (t === '背心' && listOf(it.categories).includes('外套'));
+      const halfZip = !l.virtual && isHalfZip(it);
+      const isTopLayer = idx === layers.length - 1;
+      const hasInner = idx > 0;
+      let fr = frontOf(l);
+      // 前襟：沒記錄時——外層／中層的外套與開襟衫畫成敞開；襯衫當中層／外層畫上方扣住、當上衣畫全扣；半拉鍊中外層畫拉開
+      if(frontable && !fr){
+        if(t === '襯衫') fr = (l.layer === 'outer' || l.layer === 'mid') ? 'P' : 'C';
+        else fr = (l.layer === 'outer' || l.layer === 'mid') ? 'O' : 'C';
+      }
+      if(halfZip && !fr) fr = (l.layer === 'outer' || l.layer === 'mid') && hasInner ? 'O' : 'C';
+      // 前襟開口幾何
+      let cut = null;
+      if(frontable && hasInner){
+        if(fr === 'O') cut = { gapTop: t === '開襟衫' || necks(it).includes('無領') ? 5.2 : 4.4, gapHem: (t === '開襟衫' ? 7.5 : 6.2) + (g.boxy ? 1 : 0), topY: BODY.hpsY + 1.6 };
+        else if(fr === 'P') cut = { gapTop: 0, gapHem: 6.5, closeY: (t === '襯衫' ? 51 : 43) + DY };
+      } else if(frontable && fr === 'O' && !hasInner){ cut = { gapTop: 4, gapHem: 5.5, topY: BODY.hpsY + 1.6 }; }
+      if(halfZip && (fr === 'O' || fr === 'P')) cut = { vY: (fr === 'O' ? 47.8 : 41) + DY, vHalf: fr === 'O' ? 6.4 : 4.6 };
+      const neckDip = (t === '背心' && !listOf(it.categories).includes('外套')) ? BODY.hpsY + 2.1 : BODY.neckFrontY;
+      const a = arms.r;
+      const half = torsoHalf(g, { arm: a, cut, neckDip, depth: layers.length - 1 - idx, under: P && !P.short ? legPath(P, 1).outerHipX + 0.4 : 0 });   // 第六輪：褲子穿在上衣裡面，不能從上衣側邊穿出來（疊穿的物理關係，不是視覺補償）
+      const split = cut && cut.gapTop > 0;
+      const bodyD = split ? [halfPath(half, 1), halfPath(half, -1)] : [fullPath(half)];
+      // 第六輪：衣身＋兩隻袖子當成同一個剪影來描邊。
+      // 先把衣身和袖子的輪廓用兩倍粗的線畫在下面，再蓋上填色：重疊處的線被填色蓋掉，只留下整體外輪廓。
+      const preSl = {};
+      if(!g.sleeveless) [1, -1].forEach(side => {
+        const sh = side > 0 ? half.sh : [-half.sh[0], half.sh[1]];
+        preSl[side] = sleevePath(g, arms[side > 0 ? 'r' : 'l'], side, sh, [side * half.ua[0], half.ua[1]], l.spec[side]);
+      });
+      const silStroke = `fill="none" stroke="${tn.stroke}" stroke-width="0.64" stroke-linejoin="round"`;
+      bodyD.forEach(d => { s += `<path d="${d}" ${silStroke}/>`; });
+      Object.values(preSl).forEach(sl => { s += `<path d="${sl.d}" ${silStroke}/>`; });
+      let ext = g.proj + 1.5;
+      Object.values(preSl).forEach(sl => sl.outer.forEach(p => { ext = Math.max(ext, Math.abs(p[0])); }));
+      const lgid = 'wflg' + (++ctx.seq);
+      defs.push(tn.dark
+        ? `<linearGradient id="${lgid}" gradientUnits="userSpaceOnUse" x1="${-ext}" x2="${ext}" y1="0" y2="0"><stop offset="0" stop-color="#fff" stop-opacity="0"/><stop offset="0.35" stop-color="#fff" stop-opacity="0.06"/><stop offset="0.6" stop-color="#fff" stop-opacity="0"/><stop offset="1" stop-color="#000" stop-opacity="0.18"/></linearGradient>`
+        : `<linearGradient id="${lgid}" gradientUnits="userSpaceOnUse" x1="${-ext}" x2="${ext}" y1="0" y2="0"><stop offset="0" stop-color="#2a1c10" stop-opacity="0.16"/><stop offset="0.24" stop-color="#2a1c10" stop-opacity="0"/><stop offset="0.76" stop-color="#2a1c10" stop-opacity="0"/><stop offset="1" stop-color="#2a1c10" stop-opacity="0.2"/></linearGradient>`);
+      bodyD.forEach(d => { s += `<path d="${d}" fill="${f.fill}"/>`; s += `<path d="${d}" fill="url(#${lgid})"/>`; });
+      lastTorso = { d: bodyD.join(' '), stroke: tn.stroke, ease: g.proj - BODY.chestHalf };
+
+      // 衣身皺褶（腋下往胸口的斜向陰影，像參考圖的柔和三角形）
+      if(card && !g.sleeveless){
+        [1, -1].forEach(side => {
+          const ux = side * (g.proj - 2), uy = BODY.hpsY + g.armholeDepth - 1;
+          const ex = side * (g.proj * 0.42), ey = uy + 15;
+          s += `<path d="M${ux} ${uy} Q${(ux + ex) / 2 + side * 1.5} ${(uy + ey) / 2 - 1} ${ex} ${ey} Q${(ux + ex) / 2 + side * 3} ${(uy + ey) / 2 + 1.5} ${ux} ${uy + 4} Z" fill="${tn.fold}"/>`;
+          if(detail && g.L > 66) s += `<path d="M${side * g.proj * 0.55} ${half.hemY - 10} Q${side * g.proj * 0.75} ${half.hemY - 5} ${side * g.proj * 0.7} ${half.hemY - 1} L${side * g.proj * 0.6} ${half.hemY - 1} Z" fill="${tn.fold}"/>`;
+        });
+      }
+      // 下擺細節
+      if(detail){
+        const hy = half.hemY;
+        if(g.cinched){
+          s += `<path d="M${-g.proj * 0.8} ${hy - 1.5} Q0 ${hy - 0.6} ${g.proj * 0.8} ${hy - 1.5}" stroke="${tn.seam}" stroke-width="0.3" fill="none"/>`;
+          for(let i = -3; i <= 3; i++) s += `<path d="M${i * g.proj * 0.22} ${hy - 1.4} l${i * 0.3} -3.6" stroke="${tn.fold}" stroke-width="0.55"/>`;
+          if(feats(it).includes('抽繩') || it.cinchable) s += `<path d="M${g.proj * 0.55} ${hy - 0.6} q0.6 3 -0.3 5.2 M${g.proj * 0.62} ${hy - 0.6} q1 3 0.5 4.6" stroke="${tn.stroke}" stroke-width="0.3" fill="none"/>`;
+        } else if(g.hem === '羅紋下擺' || (g.rib && g.hem !== '直筒下擺')){
+          const w = g.proj * 0.9;
+          s += `<path d="M${-w} ${hy - 4.8} L${w} ${hy - 4.8}" stroke="${tn.seam}" stroke-width="0.3"/>`;
+          for(let x = -w + 1.2; x < w; x += 1.6) s += `<path d="M${x} ${hy - 4.4} v3.9" stroke="${tn.fold}" stroke-width="0.22"/>`;
+        } else if(g.hem !== '弧形下擺'){
+          s += `<path d="M${-half.hemHalf + 0.5} ${hy - 1.6} L${half.hemHalf - 0.5} ${hy - 1.6}" stroke="${tn.seam}" stroke-width="0.18" opacity="0.6"/>`;
+        }
+        if(feats(it).includes('口袋') && !frontable && !g.sleeveless) s += `<path d="M${g.proj * 0.18} ${47 + DY} h6 v6.5 q-3.5 1 -7 0 Z" fill="none" stroke="${tn.seam}" stroke-width="0.28"/>`;
+      }
+      // 前襟中線／扣子／拉鍊
+      if(card && frontable && (fr === 'C' || fr === 'P')){
+        const top = BODY.neckFrontY + 0.2, bot = fr === 'C' ? half.hemY : (cut && cut.closeY) || 40;
+        s += `<path d="M0 ${top} L0 ${bot}" stroke="${tn.seam}" stroke-width="0.32"/>`;
+        if(detail){
+          if(t === '襯衫') for(let y = top + 3; y < bot - 1; y += 7.5) s += `<circle cx="0.9" cy="${y}" r="0.45" fill="${tn.dark ? '#d8d2c8' : mix(f.base, '#000', 0.35)}"/>`;
+          else if(t === '外套') s += `<rect x="-0.35" y="${top}" width="0.7" height="${bot - top}" fill="${tn.dark ? 'rgba(255,255,255,0.18)' : 'rgba(0,0,0,0.2)'}"/>`;
+          else for(let y = top + 3; y < bot - 1; y += 7) s += `<circle cx="0.9" cy="${y}" r="0.45" fill="${tn.seam}"/>`;
+        }
+      }
+      // 前襟邊緣（敞開時畫一條門襟邊）
+      if(detail && split){
+        [1, -1].forEach(side => { s += `<path d="M${side * cut.gapTop} ${cut.topY} L${side * cut.gapHem} ${half.hemY}" stroke="${tn.seam}" stroke-width="0.3"/>`; });
+      }
+
+      // 領型
+      s += `<g transform="translate(0 ${DY})">${collar(l, g, fr, cut ? { ...cut, vY: cut.vY != null ? cut.vY - DY : undefined, topY: cut.topY != null ? cut.topY - DY : undefined, closeY: cut.closeY != null ? cut.closeY - DY : undefined } : null, f, tn, detail, card, half)}</g>`;
+
+      // 袖子
+      if(!g.sleeveless){
+        [1, -1].forEach(side => {
+          const arm = arms[side > 0 ? 'r' : 'l'];
+          const sh = side > 0 ? half.sh : [-half.sh[0], half.sh[1]];
+          const ua = [side * half.ua[0], half.ua[1]];
+          const sl = preSl[side];
+          const spc = l.spec[side];
+          const sp = it.splice;
+          let sleeveFill = f.fill;
+          if(sp && sp.part === 'sleeve'){ sleeveFill = makeFill({ colors: [sp.color || listOf(it.colors)[0]], patterns: sp.pattern ? [sp.pattern] : [] }, ctx, defs, lod).fill; }
+          // 袖子投在衣身上的影子（讓袖子和衣身分得開）
+          // 內側輪廓：只畫在這件衣身下擺以下的部分
+          const innLow = sl.inner.filter(p => p[1] > half.hemY - 0.3);
+          // 袖子填色（外輪廓已經在剪影描邊裡）；袖口開口描邊；
+          // 內側輪廓在衣身範圍內只畫一條淡淡的接縫，下擺以下才是實線——保留袖型，但不會像貼上去的方塊
+          const Ns = sl.outer.length - 1;
+          const innMid = sl.inner.filter(p => p[1] > half.ua[1] + 2.5 && p[1] <= half.hemY - 0.3);
+          let q = `<path d="${sl.fillD}" fill="${sleeveFill}"/>` +
+            `<path d="M${sl.outer[Ns][0].toFixed(2)} ${sl.outer[Ns][1].toFixed(2)} L${sl.inner[Ns][0].toFixed(2)} ${sl.inner[Ns][1].toFixed(2)}" ${stroke} fill="none"/>` +
+            (innLow.length > 1 ? `<path d="${smooth(innLow, false)}" fill="none" ${stroke}/>` : '') +
+            (card && innMid.length > 1 ? `<path d="${smooth(innMid, false)}" fill="none" stroke="${tn.seam}" stroke-width="0.24" opacity="0.55" stroke-linecap="round"/>` : '');
+          if(sp && sp.part === 'forearm' && card){
+            // 前臂拼接（假兩件）：手肘以下換成拼接顏色／花式
+            const fa = makeFill({ colors: [sp.color || listOf(it.colors)[0], listOf(it.colors)[0] !== sp.color ? listOf(it.colors)[0] : '白'], patterns: sp.pattern ? [sp.pattern] : [] }, ctx, defs, lod);
+            const k = sl.S.findIndex(x => x >= arm.len1);
+            const N = sl.outer.length;
+            const pts = sl.outer.slice(k).concat(sl.inner.slice(k).reverse());
+            q += `<path d="${smooth(pts, true, new Set([0, N - k - 1, N - k, pts.length - 1]))}" fill="${fa.fill}" ${stroke}/>`;
+          }
+          q += `<path d="${sl.fillD}" fill="url(#${lgid})"/>`;   // 和衣身同一條陰影，接袖處不會出現明暗斷層
+          const across = (sv, w, bend, sw, op) => { const pt = armAt(arm, sv); return `<path d="M${pt.p[0] - side * w} ${pt.p[1] + 0.2} q${side * w} ${bend} ${side * w * 2} 0.2" stroke="${tn.seam}" stroke-width="${sw}" fill="none" opacity="${op}"/>`; };
+          if(card){
+            // 手肘皺褶
+            const el = armAt(arm, arm.len1 + 1), we = sleeveW(spc, arm.len1 + 1);
+            if(!g.short && sl.s1 > arm.len1 + 3) q += `<path d="M${el.p[0] - side * we * 0.6} ${el.p[1] - 1} q${side * we * 0.6} 1.6 ${side * we * 1.1} -0.4" stroke="${tn.fold}" stroke-width="0.8" fill="none" stroke-linecap="round"/>`;
+            if(detail){
+              // 落肩縫線
+              { // 接袖縫線（落肩、正肩都有）：從肩點往腋下畫約七成，淡線，不封閉
+                const e = [lerp(sh[0], ua[0], 0.7) + side * 0.5, lerp(sh[1], ua[1], 0.7)];
+                q += `<path d="M${sh[0]} ${sh[1] + 0.3} Q${(sh[0] + e[0]) / 2 + side * 0.9} ${(sh[1] + e[1]) / 2} ${e[0]} ${e[1]}" stroke="${tn.seam}" stroke-width="0.22" fill="none" opacity="0.55" stroke-linecap="round"/>`; }
+              if(!g.short && sl.bunch > 0){
+                // 袖口堆積：一般袖在袖口附近；羅紋／氣球袖在袖口上方鼓起處
+                const n = Math.min(4, 1 + Math.round(sl.bunch / 2));
+                if(sl.ribCuff){
+                  // 羅紋／氣球袖：多的布在袖口上方收攏，畫幾條往袖口集中的短皺褶
+                  const top = armAt(arm, sl.s1 - sl.cuffLen - 4.5), bot = armAt(arm, sl.s1 - sl.cuffLen - 0.2);
+                  const wt = sleeveW(spc, sl.s1 - sl.cuffLen - 4.5), wb = sl.cuffHalf;
+                  [-0.55, 0, 0.55].forEach(k => { q += `<path d="M${top.p[0] + k * wt} ${top.p[1]} Q${top.p[0] + k * wt * 0.9} ${(top.p[1] + bot.p[1]) / 2 + 1} ${bot.p[0] + k * wb} ${bot.p[1]}" stroke="${tn.fold}" stroke-width="0.45" fill="none" stroke-linecap="round"/>`; });
+                } else {
+                  const base = sl.s1 - (sl.cuffLen || 0) - 2.2;
+                  for(let i = 0; i < n; i++){ const sv = base - i * 2.3; q += across(sv, sleeveW(spc, sv) * 0.92, -0.9 - (i % 2) * 0.6, 0.26, 0.8); }
+                }
+              }
+              if(!g.short && sl.cuffLen){
+                // 袖口：襯衫袖口布／羅紋袖口的接縫
+                const sv = sl.s1 - sl.cuffLen;
+                q += across(sv, sleeveW(spc, sv + 0.3), 0, 0.28, 0.9);
+                if(sl.ribCuff){
+                  for(let k = 1; k <= 3; k++){ const pt = armAt(arm, sv + 0.6); const pe = armAt(arm, sl.s1 - 0.4); const fx = (k - 2) * sl.cuffHalf * 0.5;
+                    q += `<path d="M${pt.p[0] + fx} ${pt.p[1]} L${pe.p[0] + fx} ${pe.p[1]}" stroke="${tn.fold}" stroke-width="0.25"/>`; }
+                }
+              }
+            }
+          }
+          s += q;
+          sleeveCover[side] = Math.max(sleeveCover[side], sl.s1);
+          // 記下最外層長袖的袖口片段（含袖口接縫、堆積線），手畫完後補蓋
+          if(sl.cuffD){
+            // 用裁切重畫整條袖子的手腕段（和原本的袖子完全重合，不會有錯位的接縫）
+            const cid = 'wfcf' + (++ctx.seq);
+            const yc = armAt(arm, arm.len1 + arm.len2 - 5).p[1];
+            defs.push(`<clipPath id="${cid}"><rect x="-60" y="${yc.toFixed(2)}" width="120" height="${(200 - yc).toFixed(2)}"/></clipPath>`);
+            cuffTop[side] = `<g clip-path="url(#${cid})">${q}<path d="${sl.edge}" fill="none" ${stroke}/></g>`;
+          } else cuffTop[side] = '';
+        });
+      }
+    });
+    // 短袖／無袖：手臂和手垂在身體側邊。衣身側邊的布會蓋住手臂內側，依鬆量決定蓋住多少；
+    // 衣身窄（沒碰到手臂）時，自然完全看得到，不另外補償。
+    if(lastTorso) [-1, 1].forEach(side => {
+      if(handFront[side] || (tote0 && side > 0)) return;
+      const a = arms[side > 0 ? 'r' : 'l'], sW = a.len1 + a.len2;
+      const from = sleeveCover[side] > 0 ? sleeveCover[side] + 0.2 : 6;   // 從袖口下緣開始，不蓋住袖口線
+      // 分界線：從手臂內緣往外移（鬆量越大移越多）；手的部分沿著手的方向延伸
+      // 衣服越寬鬆，側邊的布垂得越開，蓋住手臂內側越多（標準版型幾乎不蓋；最多蓋到手臂寬的 35%）
+      const coverK = clamp((lastTorso.ease - 2) / 6, 0, 1);
+      const line = [];
+      for(let x = from; x <= sW + handLen + 1; x += 3){ const pt = armAt(a, Math.min(x, sW)); const w = armHalf(a, Math.min(x, sW));
+        const extra = x > sW ? x - sW : 0, ang = (B.foreAng || 0) * Math.PI / 180;
+        line.push([pt.p[0] + side * Math.sin(ang) * extra - side * w * (1 - 2 * 0.35 * coverK), pt.p[1] + Math.cos(ang) * extra]); }
+      const top = line[0], bot = line[line.length - 1];
+      const poly = line.concat([[side * 60, bot[1] + 4], [side * 60, top[1] - 4]]);
+      const cid = 'wfac' + (++ctx.seq), tid = 'wftc' + (++ctx.seq);
+      defs.push(`<clipPath id="${cid}"><path d="M${poly.map(p => p[0].toFixed(2) + ' ' + p[1].toFixed(2)).join(' L')} Z"/></clipPath>`);
+      defs.push(`<clipPath id="${tid}"><path d="${lastTorso.d}"/></clipPath>`);
+      s += `<g clip-path="url(#${cid})">${armSkin(side, from)}${hand(side, false)}</g>`;
+      // 衣身側邊蓋在手臂上的那一段布邊
+      s += `<g clip-path="url(#${tid})"><path d="M${line.map(p => p[0].toFixed(2) + ' ' + p[1].toFixed(2)).join(' L')}" fill="none" stroke="${lastTorso.stroke}" stroke-width="0.32" stroke-linecap="round" opacity="0.85"/></g>`;
+    });
+    // 長袖：手從袖口出來，畫在衣身前面，再把袖口蓋回去
+    [-1, 1].forEach(side => { if(handFront[side] && !(tote0 && side > 0)) s += hand(side, false) + cuffTop[side]; });
+    // 沒有上身時：裸露上身（極少）
+    if(!layers.length){
+      // 人台（沒穿上衣）：皮膚軀幹
+      const half = [[B.hpsX, B.hpsY], [B.trapX, B.trapY], [B.acrX, B.acrY], [B.deltX, B.deltY], [B.chestHalf + 0.6, B.armpitY + 2], [B.waistHalf, B.waistY - 6], [B.hipHalf, 82], [B.hipHalf - 0.4, B.crotchY + 1], [0, B.crotchY + 1]];
+      const pts = half.concat(mirror(half).reverse().slice(1));
+      s += `<path d="${smooth(pts, true, new Set([0, half.length - 1, pts.length - 1]))}" fill="${B.skin}" stroke="${B.skinShade}" stroke-width="0.25"/>`;
+      s += `<path d="M${-B.hipHalf} 74 L${B.hipHalf} 74 L${B.hipHalf + 0.4} ${B.crotchY + 4} L1 ${B.crotchY + 1.2} L-1 ${B.crotchY + 1.2} L${-B.hipHalf - 0.4} ${B.crotchY + 4} Z" fill="#cfc8bc"/>`;
+    }
+    if(o.skeleton){
+      // 骨架與關節（固定，不隨衣服改變）
+      const dot = (x, y) => `<circle cx="${x}" cy="${y}" r="0.9" fill="#b4532a"/>`;
+      const ln = (a, b) => `<path d="M${a[0]} ${a[1]} L${b[0]} ${b[1]}" stroke="#b4532a" stroke-width="0.5" opacity="0.8"/>`;
+      [1, -1].forEach(sd => {
+        const J = [sd * B.armJ[0], B.armJ[1]], E = [sd * B.armE[0], B.armE[1]], W = [sd * B.armW[0], B.armW[1]];
+        const Hh = [sd * B.legHip[0], B.legHip[1]], K = [sd * B.legKnee[0], B.legKnee[1]], A = [sd * B.legAnkle[0], B.legAnkle[1]];
+        s += ln([sd * B.acrX, B.acrY], J) + ln(J, E) + ln(E, W) + ln(Hh, K) + ln(K, A) + dot(...J) + dot(...E) + dot(...W) + dot(...Hh) + dot(...K) + dot(...A) + dot(sd * B.acrX, B.acrY);
+      });
+      s += `<path d="M0 ${B.chin} L0 ${B.crotchY}" stroke="#b4532a" stroke-width="0.4" stroke-dasharray="1 1" opacity="0.7"/>`;
+      for(let i = 1; i <= Math.floor(B.heads); i++) s += `<path d="M-40 ${(i * B.hl).toFixed(2)} L40 ${(i * B.hl).toFixed(2)}" stroke="#0f1b2d" stroke-width="0.18" stroke-dasharray="0.8 0.8" opacity="0.45"/><text x="-44" y="${(i * B.hl - 0.6).toFixed(2)}" font-size="2.6" fill="#0f1b2d" opacity="0.6">${i}</text>`;
+    }
+
+    // --- 包包 ---
+    if(R.bag) s += bag(R.bag, bagT, arms, ctx, defs, detail);
+    // 托特包時，手在提把前面
+    if(tote) s += hand(1, true) + cuffTop[1];
+
+    const vb = o.viewBox || '-46 -2 92 173';
+    const dd = (o.sharedExternal ? '' : sharedDefs()) + defs.join('');
+    const out = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${vb}" width="${o.w || 92}" height="${o.h || 173}" ${o.attrs || 'role="img" aria-label="穿搭小人圖"'}>` +
+      (dd ? `<defs>${dd}</defs>` : '') + s + '</svg>';
+    return o.precise ? out : dedupe(compact(out), ctx);
+  }
+  // 只精簡幾何屬性（d、points、x/y/寬高、transform）裡的數字到小數兩位（0.01 cm）；顏色、透明度不動
+  const RND = /-?\d+\.\d{3,}/g;
+  const rnd = m => { const v = Math.round(parseFloat(m) * 100) / 100; return String(v === 0 ? 0 : v); };
+  // 同一條輪廓會畫好幾次（外框描邊、填色、陰影），改成定義一次、用 <use> 重複引用；
+  // 裁切路徑與花紋裡面的不動。畫面完全相同，只是字串和解析量變少。
+  function dedupe(svg, ctx){
+    const cnt = new Map();
+    svg.replace(/<path d="([^"]{80,})"/g, (m, d) => { cnt.set(d, (cnt.get(d) || 0) + 1); return m; });
+    const ids = new Map(); let defs = '';
+    const body = svg.replace(/<clipPath[\s\S]*?<\/clipPath>|<pattern[\s\S]*?<\/pattern>|<path d="([^"]{80,})"([^>]*?)\/>/g, (m, d, rest) => {
+      if(!d || cnt.get(d) < 2) return m;
+      let id = ids.get(d);
+      if(!id){ id = 'wfd' + (++ctx.seq); ids.set(d, id); defs += `<path id="${id}" d="${d}"/>`; }
+      return `<use href="#${id}"${rest}/>`;
+    });
+    if(!defs) return svg;
+    return body.includes('<defs>') ? body.replace('<defs>', '<defs>' + defs) : body.replace(/(<svg[^>]*>)/, `$1<defs>${defs}</defs>`);
+  }
+  function compact(svg){
+    return svg.replace(/ (d|points|x|y|x1|x2|y1|y2|cx|cy|r|rx|ry|width|height|transform)="([^"]*)"/g, (all, k, v) => ` ${k}="${v.replace(RND, rnd)}"`);
+  }
+
+  function sharedDefs(){
+    // objectBoundingBox 漸層：左右兩側較暗，中間透明，讓衣身、袖子、褲管有立體感
+    return `<linearGradient id="wfShLight" x1="0" x2="1" y1="0" y2="0"><stop offset="0" stop-color="#2a1c10" stop-opacity="0.16"/><stop offset="0.22" stop-color="#2a1c10" stop-opacity="0"/><stop offset="0.78" stop-color="#2a1c10" stop-opacity="0"/><stop offset="1" stop-color="#2a1c10" stop-opacity="0.2"/></linearGradient>` +
+      `<linearGradient id="wfShDark" x1="0" x2="1" y1="0" y2="0"><stop offset="0" stop-color="#ffffff" stop-opacity="0"/><stop offset="0.35" stop-color="#ffffff" stop-opacity="0.06"/><stop offset="0.6" stop-color="#ffffff" stop-opacity="0"/><stop offset="1" stop-color="#000" stop-opacity="0.18"/></linearGradient>` +
+      `<linearGradient id="wfShDark2" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="#000" stop-opacity="0.22"/><stop offset="1" stop-color="#000" stop-opacity="0.05"/></linearGradient>`;
+  }
+
+  // ---------------- 頭部 ----------------
+  function head(hat, ctx, defs, detail, card){
+    const B = BODY;
+    let s = '';
+    // 脖子（公分，固定粗細；頸長由頭身決定）
+    const nt = B.chin - 4.5, nb = B.hpsY + 0.9;
+    s += `<path d="M${-B.neckHalf + 0.4} ${nt} L${B.neckHalf - 0.4} ${nt} Q${B.neckHalf - 0.2} ${nb - 3} ${B.neckHalf + 0.6} ${nb} Q0 ${nb + 2.6} ${-B.neckHalf - 0.6} ${nb} Q${-B.neckHalf + 0.2} ${nb - 3} ${-B.neckHalf + 0.4} ${nt} Z" fill="${B.skin}"/>`;
+    s += `<path d="M${-B.neckHalf + 0.3} ${B.chin - 1.4} Q0 ${B.chin + 1.6} ${B.neckHalf - 0.3} ${B.chin - 1.4} L${B.neckHalf - 0.2} ${B.chin + 0.6} Q0 ${B.chin + 3.4} ${-B.neckHalf + 0.2} ${B.chin + 0.6} Z" fill="${B.skinShade}" opacity="0.55"/>`;
+    s += `<g transform="scale(${B.headK.toFixed(4)})">`;
+    // 耳朵
+    s += `<ellipse cx="-7.25" cy="12.6" rx="1.25" ry="2.3" fill="${B.skin}" stroke="${B.skinShade}" stroke-width="0.25"/><ellipse cx="7.25" cy="12.6" rx="1.25" ry="2.3" fill="${B.skin}" stroke="${B.skinShade}" stroke-width="0.25"/>`;
+    // 臉（簡化五官：只留下巴陰影與嘴線）
+    s += `<path d="M-7 8.5 Q-7.2 16.5 -4.2 20 Q-2 22.2 0 22.2 Q2 22.2 4.2 20 Q7.2 16.5 7 8.5 Q6.6 1.2 0 1.2 Q-6.6 1.2 -7 8.5 Z" fill="${B.skin}" stroke="${B.skinShade}" stroke-width="0.25"/>`;
+    if(detail){
+      s += `<path d="M-1.4 19.4 Q0 19.9 1.4 19.4" stroke="#b0846a" stroke-width="0.25" fill="none" stroke-linecap="round"/>`;
+      s += `<path d="M0.3 13.8 q0.5 2.6 -0.5 3.4" stroke="${B.skinShade}" stroke-width="0.3" fill="none" stroke-linecap="round"/>`;
+    }
+    // 頭髮：短髮、側分瀏海（參考圖的自然男生短髮）
+    const hairBack = `<path d="M-7.6 13.4 Q-8.6 6 -6.2 2.4 Q-3 -0.8 1.2 -0.6 Q6.2 -0.2 7.8 4.4 Q8.6 8.4 7.7 13.4 Q7 9.6 6.4 8 Q4 9.4 1.6 7.6 Q0 9.6 -2.6 8.2 Q-4.6 9.8 -6.4 8.6 Q-7 10.2 -7.6 13.4 Z" fill="${B.hair}"/>`;
+    s += hairBack;
+    if(hat){
+      // 帽子底下露出的鬢角與一點瀏海（參考圖的毛帽下有頭髮）
+      s += `<path d="M-7.7 9 Q-7.9 12.4 -7.1 14.6 L-6.3 14.4 Q-6.6 11.6 -6.2 9.4 Z M7.7 9 Q7.9 12.4 7.1 14.6 L6.3 14.4 Q6.6 11.6 6.2 9.4 Z" fill="${B.hair}"/>`;
+      s += hatSvg(hat, ctx, defs, detail);
+    }
+    return s + '</g>';
+  }
+  function hatSvg(hat, ctx, defs, detail){
+    const cols = listOf(hat.colors).map(ctx.colorHex).filter(Boolean);
+    const c = cols[0] || '#333';
+    const tn = tone(c);
+    const t = listOf(hat.types);
+    const beanie = t.includes('針織帽') || /針織帽|beanie|毛帽/i.test(hat.name || '');
+    let s = '';
+    if(beanie){
+      s += `<path d="M-7.9 9.8 Q-8.6 -1.6 0 -2 Q8.6 -1.6 7.9 9.8 Z" fill="${c}" stroke="${tn.stroke}" stroke-width="0.3"/>`;
+      s += `<path d="M-8.3 6.4 Q0 4.9 8.3 6.4 L8.2 10.6 Q0 9.2 -8.2 10.6 Z" fill="${c}" stroke="${tn.stroke}" stroke-width="0.3"/>`;
+      if(detail) for(let x = -7.4; x < 7.6; x += 1.1) s += `<path d="M${x} ${6.2 + Math.abs(x) * 0.02} v3.6" stroke="${tn.fold}" stroke-width="0.32"/>`;
+      return s;
+    }
+    const camp = !t.length && /camp/i.test(hat.name || '') || t.includes('camp');
+    const run = t.includes('跑步帽');
+    const crownTop = camp ? 0.3 : run ? 0.2 : -0.9;
+    // 帽冠
+    s += `<path d="M-7.9 8.6 Q-8.4 ${crownTop + 1} 0 ${crownTop} Q8.4 ${crownTop + 1} 7.9 8.6 Z" fill="${c}" stroke="${tn.stroke}" stroke-width="0.3"/>`;
+    if(detail && !camp) s += `<path d="M0 ${crownTop + 0.1} L0 8.4" stroke="${tn.seam}" stroke-width="0.22"/><path d="M-4.4 ${crownTop + 1.6} Q-3 5 -3.6 8.5 M4.4 ${crownTop + 1.6} Q3 5 3.6 8.5" stroke="${tn.seam}" stroke-width="0.18" fill="none" opacity="0.7"/>`;
+    if(camp && detail) s += `<path d="M-7.6 3.8 Q0 2.8 7.6 3.8" stroke="${tn.seam}" stroke-width="0.22" fill="none"/>`;
+    // 帽簷（正面看是往前伸的弧形）
+    const bc = cols[1] && t.includes('棒球帽') ? c : c;
+    const bw = run ? 8.8 : 9.5, bd = run ? 12.6 : 13.8;
+    s += `<path d="M-7 10.6 Q0 ${bd + 1.2} 7 10.6 L7 11.6 Q0 ${bd + 2.4} -7 11.6 Z" fill="rgba(60,35,20,0.18)"/>`;   // 帽簷在額頭的影子
+    s += `<path d="M-${bw} 8.4 Q0 6.6 ${bw} 8.4 Q${bw + 0.5} 9.6 ${bw - 0.6} 10.2 Q0 ${bd} -${bw - 0.6} 10.2 Q-${bw + 0.5} 9.6 -${bw} 8.4 Z" fill="${mix(bc, '#000', tn.dark ? 0 : 0.06)}" stroke="${tn.stroke}" stroke-width="0.3"/>`;
+    if(detail) s += `<path d="M-${bw - 1} 9.4 Q0 ${bd - 1.6} ${bw - 1} 9.4" stroke="${tn.dark ? 'rgba(255,255,255,0.18)' : 'rgba(0,0,0,0.18)'}" stroke-width="0.35" fill="none"/>`;
+    // Logo（刺繡）
+    if(detail && listOf(hat.patterns).includes('刺繡/Logo')){
+      const lc = cols[1] || (tn.dark ? '#e9e4da' : '#1a1a1a');
+      s += `<path d="M-1.8 4.2 h3.6 M-1.4 5.6 h2.8" stroke="${lc}" stroke-width="0.6" stroke-linecap="round"/>`;
+    }
+    return s;
+  }
+
+  // ---------------- 鞋子 ----------------
+  function shoes(it, ctx, defs, detail){
+    if(!it) return { full: '', toe: '' };
+    const B = BODY;
+    const cols = listOf(it.colors).map(ctx.colorHex).filter(Boolean);
+    const up = cols[0] || '#888', p2 = cols[1] || null, p3 = cols[2] || null;
+    const sole = p3 || p2 || mix(up, '#ffffff', 0.55);
+    const t = listOf(it.types);
+    const thin = t.some(x => ['帆布鞋', '板鞋'].includes(x)) && !t.includes('老爹鞋');
+    const chunky = t.includes('老爹鞋') || t.includes('越野跑鞋') || it.shoeVolume === '厚重';
+    const soleH = thin ? 1.8 : chunky ? 3.4 : 2.7;        // 中底＋大底厚度
+    const W = thin ? 5.0 : chunky ? 5.9 : 5.5;            // 鞋頭半寬
+    const tnU = tone(up), tnS = tone(sole);
+    let full = '', toe = '';
+    [-1, 1].forEach(side => {
+      const x = side * (B.legAnkle[0] + 0.8);             // 鞋子中心（腳尖略朝外）
+      const yb = B.floor, ys = yb - soleH;                // 地面／鞋面與中底交界
+      const o = v => x + side * v;                        // 以腳的外側為正
+      // 鞋面：鞋口（腳踝下）→ 鞋舌 → 鞋身外側 → 圓鞋頭 → 鞋身內側
+      const upper = [[o(-3.2), 158.2], [o(-0.6), 157.4], [o(2.6), 157.9], [o(4.4), 159.6], [o(W + 0.4), 162.4], [o(W + 0.6), ys - 0.4], [o(W - 1.2), ys + 0.4], [o(-W + 1.0), ys + 0.4], [o(-W - 0.2), ys - 0.6], [o(-W + 0.2), 162.6], [o(-4.2), 160.0]];
+      const ud = smooth(upper, true, new Set([6, 7]));
+      // 鞋頭（正面最靠近觀看者的圓弧區）
+      const toeP = [[o(-W + 0.2), 162.8], [o(-2.4), 161.4], [o(0.8), 161.0], [o(3.6), 161.6], [o(W + 0.5), 163.0], [o(W + 0.6), ys - 0.4], [o(W - 1.2), ys + 0.4], [o(-W + 1.0), ys + 0.4], [o(-W - 0.2), ys - 0.6]];
+      const td = smooth(toeP, true, new Set([5, 6, 7, 8]));
+      // 鞋底：前端微微翹起
+      const sd = smooth([[o(-W - 0.4), ys - 0.2], [o(W + 0.8), ys - 0.5], [o(W + 1.0), yb - 0.9], [o(W - 0.4), yb], [o(-W + 0.6), yb], [o(-W - 0.5), yb - 0.8]], true, new Set([0, 1]));
+      let g = `<path d="${ud}" fill="${up}" stroke="${tnU.stroke}" stroke-width="0.28" stroke-linejoin="round"/><path d="${ud}" fill="url(#${tnU.shadeId})"/>`;
+      let gt = `<path d="${td}" fill="${up}" stroke="${tnU.stroke}" stroke-width="0.28" stroke-linejoin="round"/><path d="${td}" fill="url(#${tnU.shadeId})"/>`;
+      // 三色鞋：側邊飾片
+      if(p2 && p3){
+        const ov = `<path d="${smooth([[o(W + 0.3), 161.4], [o(1.6), ys - 2.6], [o(-W + 0.4), ys - 0.8], [o(-W + 0.6), ys + 0.1], [o(1.8), ys - 1.2], [o(W + 0.6), ys - 1.6]], true, new Set([0, 3]))}" fill="${p2}"/>`;
+        g += ov; gt += ov;
+      }
+      // 鞋舌與鞋帶
+      if(detail){
+        const lc = tnU.dark ? 'rgba(255,255,255,0.55)' : 'rgba(30,20,10,0.42)';
+        g += `<path d="${smooth([[o(-1.6), 157.2], [o(1.4), 157.0], [o(1.8), 160.6], [o(-1.4), 160.8]], true)}" fill="${mix(up, tnU.dark ? '#fff' : '#000', 0.08)}"/>`;
+        for(let i = 0; i < 3; i++){ const yy = 158.4 + i * 1.15; g += `<path d="M${o(-2.0 + i * 0.25)} ${yy} L${o(2.2 - i * 0.2)} ${yy + 0.3}" stroke="${lc}" stroke-width="0.34" stroke-linecap="round"/>`; }
+        const hl = `<path d="M${o(-W + 1.2)} ${ys - 1.2} Q${o(0.6)} ${161.8} ${o(W - 0.4)} ${ys - 1.4}" stroke="${tnU.dark ? 'rgba(255,255,255,0.2)' : 'rgba(0,0,0,0.12)'}" stroke-width="0.35" fill="none"/>`;
+        g += hl; gt += hl;
+      }
+      const sp = `<path d="${sd}" fill="${sole}" stroke="${tnS.stroke}" stroke-width="0.25" stroke-linejoin="round"/>` +
+        (detail && chunky ? [1, 2, 3].map(i => `<path d="M${o(-W + i * W * 0.5)} ${yb - 0.3} v-${(soleH * 0.45).toFixed(2)}" stroke="${tnS.seam}" stroke-width="0.2"/>`).join('') : '');
+      full += g + sp; toe += gt + sp;
+    });
+    return { full, toe };
+  }
+
+  // ---------------- 包包 ----------------
+  function bag(it, type, arms, ctx, defs, detail){
+    const B = BODY;
+    const cols = listOf(it.colors).map(ctx.colorHex).filter(Boolean);
+    const c = cols[0] || '#333';
+    const tn = tone(c);
+    let s = '';
+    if(type === 'tote'){
+      // 托特包（約 26×28 cm）：手握提把，包身垂在手下方
+      const Wr = arms.r.W;
+      const x = Wr[0] + 0.6, gy = Wr[1] + 6.5;
+      const top = gy + 9, bot = top + 25;
+      s += `<path d="M${x - 5.4} ${top + 0.6} Q${x - 3.6} ${gy - 1.6} ${x} ${gy - 1} Q${x + 3.6} ${gy - 1.6} ${x + 5.4} ${top + 0.6}" stroke="${mix(c, '#000', 0.15)}" stroke-width="1" fill="none" stroke-linecap="round"/>`;
+      const body = smooth([[x - 11.2, top], [x + 11.2, top], [x + 12, bot - 1.6], [x + 10.6, bot], [x - 10.6, bot], [x - 12, bot - 1.6]], true, new Set([0, 1]));
+      s += `<path d="${body}" fill="${c}" stroke="${tn.stroke}" stroke-width="0.3"/><path d="${body}" fill="url(#${tn.shadeId})"/>`;
+      if(detail) s += `<path d="M${x - 7} ${top + 2} Q${x - 3} ${top + 14} ${x - 6} ${bot - 1.5}" stroke="${tn.fold}" stroke-width="1.4" fill="none"/>`;
+    } else if(type === 'sling'){
+      // 弓箭包（約 24×11 cm）：背帶從左肩斜到右腰，包身斜掛胸前
+      const y0 = B.hpsY + 1, y1 = B.waistY - 4;
+      s += `<path d="M-13.6 ${y0} L17.5 ${y1}" stroke="${mix(c, '#000', 0.2)}" stroke-width="1.3" stroke-linecap="round"/>`;
+      const cy = lerp(y0, y1, 0.48), cx = lerp(-13.6, 17.5, 0.48);
+      const pouch = smooth([[cx - 12, cy - 4], [cx + 11, cy - 5.2], [cx + 12.6, cy], [cx + 10.6, cy + 5.4], [cx - 10.6, cy + 6], [cx - 12.8, cy + 1.4]], true);
+      s += `<g transform="rotate(-26 ${cx} ${cy})"><path d="${pouch}" fill="${c}" stroke="${tn.stroke}" stroke-width="0.3"/><path d="${pouch}" fill="url(#${tn.shadeId})"/>${detail ? `<path d="M${cx - 11} ${cy - 1.8} Q${cx} ${cy - 3.2} ${cx + 11} ${cy - 2.4}" stroke="${tn.seam}" stroke-width="0.35" fill="none"/>` : ''}</g>`;
+    } else if(type === 'back'){
+      s += `<path d="M-9 ${B.hpsY + 1.5} Q-11 ${B.hpsY + 13} -10.6 ${B.hpsY + 25} M9 ${B.hpsY + 1.5} Q11 ${B.hpsY + 13} 10.6 ${B.hpsY + 25}" stroke="${c}" stroke-width="1.4" fill="none" stroke-linecap="round"/>`;
+    } else {
+      // 郵差包（約 28×20 cm）：背帶從右肩斜到左側臀部，包身在左前方
+      const x = -27, y = B.crotchY - 15;
+      s += `<path d="M15 ${B.hpsY + 2} L${x + 9} ${y + 1}" stroke="${mix(c, '#000', 0.15)}" stroke-width="1.3" stroke-linecap="round"/>`;
+      const body = smooth([[x, y], [x + 26, y - 0.6], [x + 26.6, y + 18], [x + 25.2, y + 20], [x + 0.8, y + 20.4], [x - 0.6, y + 18.4]], true, new Set([0, 1]));
+      s += `<path d="${body}" fill="${c}" stroke="${tn.stroke}" stroke-width="0.3"/><path d="${body}" fill="url(#${tn.shadeId})"/>`;
+      if(detail) s += `<path d="M${x} ${y + 0.2} L${x + 26} ${y - 0.4} L${x + 26.3} ${y + 10} Q${x + 13} ${y + 12} ${x - 0.3} ${y + 10.6} Z" fill="${mix(c, '#000', 0.12)}" stroke="${tn.seam}" stroke-width="0.25"/>`;
+    }
+    return s;
+  }
+
+  // ---------------- 領型 ----------------
+  function collar(l, g, fr, cut, f, tn, detail, card, half){
+    const B1 = { hpsX: 6.3, hpsY: 29.4, neckFrontY: 32.2 };   // 第一版座標（外面再整體平移）
+    const it = l.it;
+    if(l.virtual || !card) return '';
+    const nk = necks(it);
+    const t = gType(it);
+    const stroke = `stroke="${tn.stroke}" stroke-width="0.3" stroke-linejoin="round"`;
+    let s = '';
+    const hz = isHalfZip(it);
+    if(nk.includes('高領') || (feats(it).includes('高領'))){
+      // 高領／半高領：包住脖子
+      s += `<path d="M-5.2 21.4 Q0 22.8 5.2 21.4 L6.3 30.2 Q0 32.8 -6.3 30.2 Z" fill="${f.fill}" ${stroke}/>`;
+      if(detail) for(let x = -4.6; x <= 4.8; x += 1.15) s += `<path d="M${x} ${22.2 + Math.abs(x) * 0.02} L${x * 1.12} ${30.4}" stroke="${tn.fold}" stroke-width="0.3"/>`;
+      return s;
+    }
+    if(hz){
+      const stand = nk.includes('立領');
+      const zipC = tn.dark ? '#c9c4bb' : '#8d8a84';
+      if(fr === 'C'){
+        if(stand) s += `<path d="M-5.5 24.4 Q0 25.8 5.5 24.4 L6.4 30.2 Q0 32 -6.4 30.2 Z" fill="${f.fill}" ${stroke}/>`;
+        if(detail) s += `<path d="M0 25.4 L0 47" stroke="${zipC}" stroke-width="0.5"/><rect x="-0.55" y="25" width="1.1" height="1.8" rx="0.3" fill="${zipC}"/>`;
+      } else {
+        const vY = cut ? cut.vY : 40, vH = cut ? cut.vHalf : 4;
+        // 立領往兩側翻開＋拉鍊邊
+        [1, -1].forEach(sd => {
+          // 翻開的領子：沿 V 字邊緣往外倒的一條布，後領繞過脖子
+          const A = [sd * 0.9, vY - 3.2], B = [sd * (vH + 0.1), B1.hpsY + 0.6], C = [sd * (B1.hpsX - 0.6), B1.hpsY - 2.6];
+          const Dp = [sd * (B1.hpsX + 2.6), B1.hpsY + 0.4], E = [sd * (vH * 0.5 + 3.2), B1.hpsY + 8.6];
+          s += `<path d="${smooth([A, B, C, Dp, E], true, new Set([0, 2, 3]))}" fill="${f.fill}" ${stroke}/>`;
+          if(detail) s += `<path d="M${sd * (vH * 0.92)} ${B1.hpsY + 1.6} L${sd * 0.5} ${vY - 0.8}" stroke="${zipC}" stroke-width="0.4"/>`;
+        });
+        if(detail) s += `<rect x="-0.6" y="${vY - 1.2}" width="1.2" height="2" rx="0.3" fill="${zipC}"/>`;
+      }
+      return s;
+    }
+    if(nk.includes('連帽')){
+      // 帽子的前緣與抽繩
+      s += `<path d="M-6.6 28.8 Q-9 34.8 -4 39.3 Q0 41.2 4 39.3 Q9 34.8 6.6 28.8 Q0 33.8 -6.6 28.8 Z" fill="${f.fill}" ${stroke}/>`;
+      if(detail && feats(it).includes('抽繩') || detail) s += `<path d="M-2 36.3 q-0.3 6 0.4 10 M2 36.3 q0.3 6 -0.4 10" stroke="${tn.dark ? '#d8d2c8' : mix(f.base, '#000', 0.35)}" stroke-width="0.35" fill="none"/>`;
+      return s;
+    }
+    if(nk.includes('襯衫領') || nk.includes('Polo領') || t === '襯衫' || t === 'Polo'){
+      const small = nk.includes('Polo領') && !nk.includes('襯衫領');
+      const open = cut && cut.gapTop > 0;
+      const tip = small ? 33 : 34.5;
+      [1, -1].forEach(sd => {
+        const x0 = open ? sd * cut.gapTop : sd * 0.2;
+        const pts = open
+          ? [[sd * (B1.hpsX - 0.6), B1.hpsY - 2.2], [sd * (B1.hpsX + 3), B1.hpsY + 0.2], [sd * (cut.gapTop + 4.5), B1.hpsY + 9.5], [x0, B1.hpsY + 8], [x0 - sd * 0.4, B1.hpsY + 1.4]]
+          : [[sd * 0.4, B1.hpsY - 0.4], [sd * (B1.hpsX - 0.2), B1.hpsY - 2.6], [sd * (B1.hpsX + 2.6), B1.hpsY + 0.6], [sd * (small ? 3.6 : 4.6), tip], [x0, B1.neckFrontY + 1.4]];
+        s += `<path d="${smooth(pts, true, new Set([0, 2, 3, 4]))}" fill="${f.fill}" ${stroke}/>`;
+      });
+      if(detail && t === 'Polo' || nk.includes('Polo領') && detail){
+        s += `<path d="M-1 ${B1.neckFrontY + 1} h2 v9 h-2 Z" fill="none" stroke="${tn.seam}" stroke-width="0.25"/>`;
+        s += `<circle cx="0" cy="${B1.neckFrontY + 4}" r="0.4" fill="${tn.seam}"/><circle cx="0" cy="${B1.neckFrontY + 7.5}" r="0.4" fill="${tn.seam}"/>`;
+      }
+      return s;
+    }
+    if(nk.includes('立領')){
+      const open = cut && cut.gapTop > 0;
+      if(open){
+        [1, -1].forEach(sd => { s += `<path d="${smooth([[sd * (B1.hpsX - 0.8), B1.hpsY - 3.4], [sd * (B1.hpsX + 1.4), B1.hpsY - 0.4], [sd * (cut.gapTop + 1.6), B1.hpsY + 3.2], [sd * cut.gapTop, B1.hpsY + 1.6], [sd * (cut.gapTop - 0.4), B1.hpsY - 1.8]], true, new Set([0, 2, 4]))}" fill="${f.fill}" ${stroke}/>`; });
+      } else {
+        s += `<path d="M-5.7 24.2 Q0 25.6 5.7 24.2 L6.6 30.2 Q0 32.2 -6.6 30.2 Z" fill="${f.fill}" ${stroke}/>`;
+      }
+      return s;
+    }
+    if(nk.includes('無領') || t === '開襟衫'){
+      return '';
+    }
+    // 圓領：羅紋領口
+    if(detail && !g.sleeveless){
+      s += `<path d="M${-B1.hpsX} ${B1.hpsY} Q${-B1.hpsX * 0.7} ${B1.neckFrontY + 0.2} 0 ${B1.neckFrontY + 0.2} Q${B1.hpsX * 0.7} ${B1.neckFrontY + 0.2} ${B1.hpsX} ${B1.hpsY}" stroke="${tn.seam}" stroke-width="0.3" fill="none"/>`;
+      s += `<path d="M${-B1.hpsX - 0.4} ${B1.hpsY + 0.9} Q${-B1.hpsX * 0.7} ${B1.neckFrontY + 1.6} 0 ${B1.neckFrontY + 1.6} Q${B1.hpsX * 0.7} ${B1.neckFrontY + 1.6} ${B1.hpsX + 0.4} ${B1.hpsY + 0.9}" stroke="${tn.seam}" stroke-width="0.2" fill="none" opacity="0.6"/>`;
+    }
+    return s;
+  }
+
+  global.WEAR_FIG523 = { sharedDefs, compact,  POSE_DEF, render, resolve, makeBody, sleeveKind, SLEEVE_LABEL, topGeom, pantsGeom, MAP_DEF, setBody: h => { BODY = makeBody(h); }, setMap: m => { MAP = Object.assign({}, MAP_DEF, m || {}); } };
+})(typeof window !== 'undefined' ? window : globalThis);
+
+</script>
+<script>
   const STORAGE_KEY = 'wardrobeLedgerRecords';
   const WISHLIST_STORAGE_KEY = 'wardrobeLedgerWishlist';
 
@@ -8551,7 +9813,7 @@
   const WEAR_FIG_SKIN = '#f6e1cf';
   const WEAR_FIG_HAIR = '#2f2925';
   const WEAR_ARM_Y = 23.8;   // 手臂起點（v5.12 往下移 1.6，避免看起來像聳肩）
-    function wearFigureSvg(entry, w, h){
+    function wearFigureSvgV522(entry, w, h){   // v5.22.1 舊畫法（保留作退回用；v5.23 起不再呼叫）
     if(Array.isArray(entry)) entry = { itemIds: entry };
     const mini = w < 40;
     const defs = [];
@@ -8701,6 +9963,59 @@
       }
     }
     return `<svg viewBox="0 0 40 72" width="${w}" height="${h}" aria-hidden="true" style="display:block;">${defs.length ? `<defs>${defs.join('')}</defs>` : ''}${s}</svg>`;
+  }
+  // ===== v5.23 穿搭輪廓小人圖（WEAR_FIG523 引擎；第六輪研究定案）=====
+  // 所有小人圖位置共用同一個入口 wearFigureSvg：日曆格子＝mini（簡化輪廓與配色）、搭配卡片＝card（主要版型與穿著形態）、
+  // 紀錄詳情＝full（全部細節）。只負責畫圖：不改評分、不寫回任何資料。
+  // 單品與層次的解讀沿用主程式（wearLayerMap 層次推斷、itemSide 雙面、isCinchable 收束、bagStyleOf 包型、衣櫃外建議的內搭／襪子），
+  // 所以穿搭紀錄、日曆、自動搭配、靈感、購入前模擬看到的同一套造型會一樣。
+  const WEAR_FIG_ENGINE = 'v523';   // 改成 'v522' 可退回舊畫法（緊急用）
+  const WF_BAG = { hand: 'tote', chest: 'sling', back: 'back', side: 'cross' };
+  function wf523Resolve(entry){
+    const sim = entry._simItems || [];
+    const items = (entry.itemIds || []).map(id => wardrobe.find(w => w.id === id) || sim.find(x => x.id === id)).filter(Boolean)
+      .map(it => (entry.sides && entry.sides[it.id] === 'B') ? itemSide(it, 'B') : it);   // 雙面穿：畫那天穿的那面
+    const lm = wearLayerMap(entry), saved = entry.layerMap || {};
+    const order = ['outer', 'mid', 'solo', 'inner'];
+    const layerOf = it => UPPER_LAYERS.includes(lm[it.id]) ? lm[it.id] : UPPER_LAYERS.includes(saved[it.id]) ? saved[it.id] : defaultUpperLayer(it);
+    const uppers = items.filter(isUpperItem).map(it => ({ it, layer: layerOf(it) }))
+      .sort((a, b) => order.indexOf(b.layer) - order.indexOf(a.layer));   // 由內到外
+    const first = sl => items.find(it => !isUpperItem(it) && slotOf(it) === sl) || null;
+    const bag = first('bag');
+    const socks = first('socks') || (entry.virtualSocks ? { id: '_vSocks', virtual: true, colors: [entry.virtualSocks], categories: ['襪子'] } : null);
+    return {
+      uppers, bottom: first('bottom'), shoes: first('shoes'), hat: first('hat'),
+      bag: bag && bagStyleOf(bag) ? bag : null, socks,
+      forms: entry.forms || {}, fronts: entry.fronts || {},
+      virtualInner: entry.virtualInner && uppers.length ? entry.virtualInner : null,
+    };
+  }
+  const WF_CTX = { seq: 0, resolve: wf523Resolve, find: id => wardrobe.find(w => w.id === id), colorHex: n => colorHexOf(n),
+    cinchable: it => isCinchable(it), bagType: it => WF_BAG[bagStyleOf(it)] || null };
+  // 小人圖畫成自帶定義的 SVG 圖片（<img>）：瀏覽器只要點陣化一次，排版也只是一個圖片框，
+  // 頁面上不會有重複的漸層／裁切 id；同一套造型在衣櫃／紀錄資料沒變之前重複使用（切換月份、再搭一次不用重畫）。
+  // 畫面和直接放 SVG 相同。
+  const WF_CACHE = new Map();
+  function wf523Img(entry, w, h, lod){
+    const key = dataVersion + '|' + wardrobe.length + '|' + w + 'x' + h + '|' + JSON.stringify(entry);
+    let v = WF_CACHE.get(key);
+    if(v) return v;
+    const svg = WEAR_FIG523.render(entry, WF_CTX, { w, h, lod, heads: 7 });
+    v = `<img src="data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}" width="${w}" height="${h}" alt="" aria-hidden="true" decoding="async" style="display:block;">`;
+    if(WF_CACHE.size > 400) WF_CACHE.clear();
+    WF_CACHE.set(key, v);
+    return v;
+  }
+  function wearFigureSvg(entry, w, h){
+    if(WEAR_FIG_ENGINE !== 'v523' || typeof WEAR_FIG523 === 'undefined') return wearFigureSvgV522(entry, w, h);
+    if(Array.isArray(entry)) entry = { itemIds: entry };
+    const lod = w < 40 ? 'mini' : w >= 80 ? 'full' : 'card';
+    try{
+      return wf523Img(entry, w, h, lod);
+    }catch(err){
+      console.error('小人圖繪製失敗，改用舊畫法', err);
+      return wearFigureSvgV522(entry, w, h);
+    }
   }
   function wearCalShift(delta){
     const [y, m] = wearCalMonth.split('-').map(Number);
@@ -13116,7 +14431,7 @@
   let compatStyle = null;
   const outfitSecOpen = new Set();   // 搭配設定裡展開中的區塊（重畫時保留）
   // 版本標記：確認手機上開的是不是最新版（每次改版更新）
-  const APP_VERSION = '2026-12-15 v5.22.1（半開襟疊穿）';
+  const APP_VERSION = '2026-12-15 v5.23（穿搭輪廓小人圖）';
   const ACCENT_MODE_INFO = {
     free: { label: '自由搭配', desc: '不限制次數，配色檢查通過就可以用（預設）' },
     none: { label: '不使用亮色點綴', desc: '內搭、襪子、帽子、包包只用黑白灰或呼應這套已有的顏色' },
