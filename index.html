@@ -1113,8 +1113,8 @@
     if(/O型|繭/.test(g.outline)){ midBulge = 1.0; hemHalf = tw * 0.94; }
     const sideAt = y => y < 80 ? lerp(tw, hipX, clamp((y - ua[1]) / (80 - ua[1]), 0, 1)) : hipX;
     const midY = lerp(ua[1], hemY, 0.5);
-    if(g.cinched || g.cinchedBy){
-      hemY -= 2.2;
+    if(g.cinched){
+      hemY -= 4;   // 抽繩收束：下擺往上縮約 4 cm（布料在收口上方蓬起）
       pts.push([sideAt(midY) + 0.9 + midBulge, midY]);
       pts.push([Math.max(sideAt(hemY - 4), B.hipHalf + 0.3) + 0.4, hemY - 4]);
       pts.push([Math.max(tw * 0.84, B.hipHalf + 0.6), hemY]); corners.add(pts.length - 1);
@@ -1415,7 +1415,7 @@
       const outerAll = layers[i + 1].g;
       const g = layers[i].g;
       g.proj = Math.min(g.proj, outerAll.proj - 0.8);
-      if(outerAll.cinched || outerAll.cinchedBy) g.cinchedBy = true;   // 外面那件抽繩收束：裡面那件的下擺也被收在裡面
+      // 外面那件抽繩收束時，裡面沒收束的那件不跟著收進去：照自己的衣長垂下（比收束後的下擺長就會露出）
       if(out.length){ const og = out[0].g; g.sleeveHalf = Math.min(g.sleeveHalf, og.sleeveHalf - 0.5); g.seamHalf = Math.min(g.seamHalf, og.seamHalf - 1); }
     }
     const arms = { r: armLine(1), l: armLine(-1) };   // 手臂骨架固定，不隨衣服寬度移動
