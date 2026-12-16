@@ -926,7 +926,9 @@
   function isSleeveless(it){ return gType(it) === '背心' || has(it, /背心|無袖|tank|sleeveless|vest/i); }
   // v5.23.1：前襟結構（單品選填欄位 frontClosure）標了「半拉鍊」＝半開襟套頭；沒填照 v5.23 判斷
   const halfClosure = it => it.frontClosure === '半拉鍊';
-  function isHalfZip(it){ return halfClosure(it) || (gType(it) !== '外套' && (necks(it).includes('半拉鍊') || feats(it).includes('半拉鍊'))); }
+  // v5.24.1：前襟結構是開合方式的主要來源。填了其他前襟結構的前開衣物，以前襟結構為準（舊標籤保留、不刪）
+  function fullClosure(it){ return ['鈕扣', '單向拉鍊', '雙向拉鍊', '無扣無拉鍊'].includes(it.frontClosure); }
+  function isHalfZip(it){ return halfClosure(it) || (gType(it) !== '外套' && !(fullClosure(it) && isFrontOpen(it)) && (necks(it).includes('半拉鍊') || feats(it).includes('半拉鍊'))); }
   function isFrontOpen(it){
     if(halfClosure(it)) return false;
     const t = listOf(it.garmentType);
@@ -2018,7 +2020,7 @@
     const stroke = `stroke="${tn.stroke}" stroke-width="0.3" stroke-linejoin="round"`;
     let s = '';
     const hz = isHalfZip(it);
-    if(nk.includes('高領') || (feats(it).includes('高領'))){
+    if(nk.length ? nk.includes('高領') : feats(it).includes('高領')){   // v5.24.1：領型是領口形狀的主要來源；沒填領型才看舊的設計特徵
       // 高領／半高領：包住脖子
       s += `<path d="M-5.2 21.4 Q0 22.8 5.2 21.4 L6.3 30.2 Q0 32.8 -6.3 30.2 Z" fill="${f.fill}" ${stroke}/>`;
       if(detail) for(let x = -4.6; x <= 4.8; x += 1.15) s += `<path d="M${x} ${22.2 + Math.abs(x) * 0.02} L${x * 1.12} ${30.4}" stroke="${tn.fold}" stroke-width="0.3"/>`;
@@ -4413,9 +4415,15 @@
   const PATTERN_ADD = { label:'＋ 自訂', prompt:'輸入自訂花式名稱（例如：魚骨紋）', onAdd: name => {
     if(!PATTERN_OPTIONS.includes(name) && !customOptions.patterns.includes(name)){ customOptions.patterns.push(name); saveCustomOptions(); }
   } };
+  // v5.24.1：和其他欄位重複的設計特徵不再列為新選項（高領→領型、半拉鍊／雙拉鍊／無扣無拉鍊→前襟結構、印花／絎縫→花式；Logo、開衩、假兩件已有更明確的欄位或拼接）。
+  // 只影響選單：已經標在單品上的舊值照常顯示、可以取消、匯出完整，程式也照常讀取
+  const FEATURE_RETIRED = ['高領', '半拉鍊', '雙拉鍊', '無扣無拉鍊', '印花', 'Logo', '開衩', '假兩件', '絎縫'];
+  // v5.24.1：風格「內著」不再列為新選項（內著是穿法，不是風格）；舊值保留讀取與取消
+  const STYLE_RETIRED = ['內著'];
   function featureOptions(){
-    return [...FEATURE_OPTIONS, ...customOptions.features.filter(x => !FEATURE_OPTIONS.includes(x))].filter(x => x !== '落肩' && !customOptions.hidden.features.includes(x));
+    return [...FEATURE_OPTIONS, ...customOptions.features.filter(x => !FEATURE_OPTIONS.includes(x))].filter(x => x !== '落肩' && !FEATURE_RETIRED.includes(x) && !customOptions.hidden.features.includes(x));
   }
+  function styleFormOptions(){ return styleOptions().filter(x => !STYLE_RETIRED.includes(x)); }
   const FEATURE_ADD = { label:'＋ 自訂', prompt:'輸入自訂設計特徵名稱', onAdd: name => {
     if(!FEATURE_OPTIONS.includes(name) && !customOptions.features.includes(name)){ customOptions.features.push(name); saveCustomOptions(); }
   } };
@@ -5135,7 +5143,8 @@
         const btns = isCustom
           ? `<button type="button" class="omRename px-2 py-1 rounded text-xs" data-n="${escapeHtml(name)}" style="background:rgba(15,27,45,0.08);">改名</button><button type="button" class="omDel px-2 py-1 rounded text-xs" data-n="${escapeHtml(name)}" style="background:rgba(176,64,48,0.12);color:var(--rust);">刪除</button>`
           : `<button type="button" class="omHide px-2 py-1 rounded text-xs" data-n="${escapeHtml(name)}" style="background:rgba(15,27,45,0.08);">${isHid ? '顯示' : '隱藏'}</button>`;
-        return `<div class="flex items-center gap-2 py-2" style="border-bottom:1px solid rgba(15,27,45,0.08);${isHid ? 'opacity:.5;' : ''}"><span class="flex-1 text-sm">${dot}${escapeHtml(name)}${isCustom ? ' <span class="text-[10px] opacity-50">自訂</span>' : ''}${isHid ? ' <span class="text-[10px] opacity-60">（已隱藏）</span>' : ''}</span><span class="text-[11px] opacity-50">${n} 件</span>${btns}</div>`;
+        const retired = (g.key === 'features' && FEATURE_RETIRED.includes(name)) || (g.key === 'styles' && STYLE_RETIRED.includes(name));
+        return `<div class="flex items-center gap-2 py-2" style="border-bottom:1px solid rgba(15,27,45,0.08);${isHid ? 'opacity:.5;' : ''}"><span class="flex-1 text-sm">${dot}${escapeHtml(name)}${retired ? ' <span class="text-[10px] opacity-50">（v5.24.1 起不在選單提供，舊值保留）</span>' : ''}${isCustom ? ' <span class="text-[10px] opacity-50">自訂</span>' : ''}${isHid ? ' <span class="text-[10px] opacity-60">（已隱藏）</span>' : ''}</span><span class="text-[11px] opacity-50">${n} 件</span>${btns}</div>`;
       };
       detailModalContent.innerHTML = `
         <div class="tag-hole"></div>
@@ -5202,12 +5211,9 @@
       f.colors = cfg.mainSub ? [...st.colorMain, ...st.colorSubs.filter(c => !st.colorMain.includes(c))] : [...st.colors];
     }
     ['patterns','materials','seasons','styles','types','functions','features'].forEach(k => { if(cfg.fields.includes(k)) f[k] = [...st[k]]; });
-    // v5.09：儲存這一件時，舊的風格『百搭』改記成設計特徵『百搭』（只有按下儲存的這件；不會批次改動衣櫃）
-    if(cfg.fields.includes('features') && cfg.fields.includes('styles') && f.styles.includes('百搭')){
-      f.styles = f.styles.filter(x => x !== '百搭');
-      if(!f.features.includes('百搭')) f.features.push('百搭');
-      showToast('已把「百搭」從風格移到設計特徵（跨風格屬性）');
-    }
+    // v5.24.1：暫停 v5.09 的「存檔時把風格『百搭』搬到設計特徵」。
+    // 風格順位（rankedStyles 與 styleAxis／經典路徑）在搬移前後算法不一致，搬移會悄悄改變分數；在 v5.24.2 風格順位研究完成前，
+    // 存檔一律保留風格原本的值與順序（含百搭、內著）。新單品的百搭照樣記在設計特徵（風格選單本來就不提供百搭）
     SINGLE_ATTRS.forEach(a => { if(cfg.fields.includes(a.key)) f[a.key] = a.multi ? [...st[a.key]] : (st[a.key][0] || ''); });
     // 服裝類型／領型只給上衣、外套（換成其他部位就清掉）
     if(cats && !isUpperSlot((st.slot[0]) || slotOfCategories(cats))){ UPPER_ATTR_KEYS.forEach(k => { f[k] = []; }); UPPER_SHAPE_KEYS.forEach(k => { f[k] = ''; }); }
@@ -5285,7 +5291,7 @@
     if(want('styles')) add('style', block('風格（最多 3 個，排前面的最接近該風格）', 'StylePicker'), 'styles');
     if(showWx && want('warmth')) add('wear', block('保暖度（天氣搭配會用到）', 'WarmthPicker'), 'warmth');
     if(showWx && want('functions')) add('wear', block('機能（可複選）', 'FunctionPicker'), 'functions');
-    if(showWx && want('features')) add('shape', block('設計特徵（可複選；「百搭」＝可跨風格，不是風格）', 'FeaturePicker'), 'features');
+    if(showWx && want('features')) add('shape', `<div>${block('設計特徵（可複選；「百搭」＝可跨風格，不是風格）', 'FeaturePicker')}<p class="text-[10px] opacity-50 leading-relaxed mt-1">設計特徵記局部細節：「拉鍊」「鈕扣」可以是口袋、防風門襟等次要開合，不代表前襟怎麼開。高領請填領型、前襟開合請填前襟結構、印花與絎縫請填花式。「拼接」＝有拼接結構；花式「撞色拼接」＝拼接造成的配色；「其他」裡的拼接部位只用來畫小人圖。</p></div>`, 'features');
     // 雙面穿：勾了才出現「另一面」（選填；沒填就把色系順序對調當另一面）
     const showRev = showWx && want('features') && !only && st.features.includes('雙面穿');
     if(showRev) add('shape', `<div class="rounded-lg p-2.5 space-y-2" style="background:rgba(15,27,45,0.04);"><p class="text-xs font-semibold opacity-70">另一面（雙面穿，選填）</p><p class="text-[10px] opacity-50 leading-relaxed -mt-1">沒填的項目沿用正面；色系沒填就把正面的色系順序對調（例如「綠、米/卡其」→ 另一面是米/卡其）</p>${block('另一面的色系（可複選，第一個是主色）', 'RevColorPicker')}${block('另一面的花式', 'RevPatternPicker')}${block('另一面的材質', 'RevMaterialPicker')}</div>`);
@@ -5295,7 +5301,7 @@
     SINGLE_ATTRS.forEach(a => {
       if(!(showWx && wantS(a.key)) || a.hidden) return;
       const lbl = a.sil ? `${a.label}（單選${silTag}）` : a.label + (a.plain ? '（選填、可複選；沒填會從材質推斷）' : a.multi ? '（可複選，排前面的是主要穿法；沒選會依品名自動判斷）' : '（單選）');
-      add('shape', block(lbl, 'Single_' + a.key), a.key);
+      add('shape', a.key === 'neckline' ? `<div>${block(lbl, 'Single_' + a.key)}<p class="text-[10px] opacity-50 leading-relaxed mt-1">領型＝領口的形狀，小人圖的高領也照這裡畫；拉鍊、鈕扣怎麼開請看前襟結構。半拉鍊套頭的領型「半拉鍊」維持原本用法（代表拉開時的領口）。</p></div>` : block(lbl, 'Single_' + a.key), a.key);
     });
     // v5.01：下擺／褲口可收束（只有上身、下身衣物；帽子配件不顯示）
     const cinchGroup = silGroupOfSlot(effSlot);
@@ -5317,6 +5323,7 @@
         if((st.features || []).includes('雙拉鍊')) notes.push('設計特徵有「雙拉鍊」：上下都能拉開請選「雙向拉鍊」，其他情形依實際前襟選');
         else if((st.features || []).includes('拉鍊')) notes.push('設計特徵「拉鍊」也可能是口袋拉鍊，不自動判斷');
       }
+      notes.push('前襟結構＝主要開合方式，只選一個：例如主拉鍊外加按扣防風門襟，依主拉鍊選；設計特徵可以照樣保留「鈕扣」');
       add('shape', `<div>${block('前襟結構（選填）', 'FrontClosurePicker')}<p class="text-[10px] opacity-60 leading-relaxed mt-1">${notes.join('<br>')}</p></div>`, 'frontClosure');
     }
     if(showWx && wantS('outline') && silGroup === 'any') add('shape', `<p class="text-[10px] opacity-50 -mt-1 leading-relaxed">輪廓會依部位顯示：上身（上衣／外套）與下身（褲子）的選項不同</p>`);
@@ -5361,7 +5368,7 @@
     if(want('patterns')) renderChipPicker(prefix + 'PatternPicker', patternOptions, st.patterns, PATTERN_ADD, { collapse: many('patterns') });
     if(want('materials')) renderChipPicker(prefix + 'MaterialPicker', () => materialOptionsFor(cats), st.materials, MATERIAL_ADD, { collapse: many('materials') });
     if(want('seasons')) renderChipPicker(prefix + 'SeasonPicker', toOptions(SEASON_OPTIONS), st.seasons);
-    if(want('styles')) renderChipPicker(prefix + 'StylePicker', styleOptions, st.styles, STYLE_ADD, { ranked: true, max: 3, collapse: many('styles') });
+    if(want('styles')) renderChipPicker(prefix + 'StylePicker', styleFormOptions, st.styles, STYLE_ADD, { ranked: true, max: 3, collapse: many('styles') });
     if(showWx && want('warmth')) renderSelectPicker(prefix + 'WarmthPicker', WARMTH_OPTIONS, st.warmth, { placeholder: '未選', hint: WARMTH_HINT });
     if(showWx && want('functions')) renderChipPicker(prefix + 'FunctionPicker', toOptions(FUNCTION_OPTIONS), st.functions);
     if(showWx && want('features')) renderChipPicker(prefix + 'FeaturePicker', featureOptions, st.features, FEATURE_ADD, { collapse: Object.assign({ pin: ['百搭'] }, many('features')), onChange: () => { if(st.features.includes('雙面穿') !== showRev) rerender(); } });
@@ -5472,7 +5479,7 @@
               <div><label class="block text-[11px] opacity-50 mb-1">拼接部位的顏色</label><div id="wdSpliceColor" class="flex flex-wrap gap-1.5"></div></div>
               <div><label class="block text-[11px] opacity-50 mb-1">拼接部位的花式</label><div id="wdSplicePattern" class="flex flex-wrap gap-1.5"></div></div>
             </div>
-            <p class="text-[10px] opacity-50 leading-relaxed">主色、花式請填整體看起來的樣子（例如黑色素T）；這裡只記拼接的部位，小人圖示會照著畫。</p>
+            <p class="text-[10px] opacity-50 leading-relaxed">主色、花式請填整體看起來的樣子（例如黑色素T）；這裡只記拼接的部位，小人圖示會照著畫。和設計特徵「拼接」（有拼接結構）、花式「撞色拼接」（拼接造成的配色）各記各的。</p>
           </div>
           <div id="wdSuitBox" class="rounded-lg p-3 space-y-2" style="background:rgba(15,27,45,0.04);">
             <label class="block text-xs opacity-60">套裝（選填）：和哪一件是一組？</label>
@@ -9823,9 +9830,12 @@
     return `url(#${id})`;
   }
   // 依部位挑出畫圖要用的單品；上身依這筆紀錄的層次，由外到內排
-  // 高領：設計特徵勾了「高領」，或品名有高領／半高領／mock neck／turtleneck
+  // 高領：v5.24.1 起以明確填寫的領型為準；領型沒填時才用設計特徵「高領」或品名（高領／半高領／mock neck／turtleneck）當備援
   function isHighNeck(it){
-    return !!it && ((it.features || []).includes('高領') || /高領|mock\s*neck|turtle\s*neck/i.test(it.name || ''));
+    if(!it) return false;
+    const nk = Array.isArray(it.neckline) ? it.neckline : (it.neckline ? [it.neckline] : []);
+    if(nk.length) return nk.includes('高領');
+    return (it.features || []).includes('高領') || /高領|mock\s*neck|turtle\s*neck/i.test(it.name || '');
   }
   // 包包畫法：手提（托特包、手提包、水桶包）／胸前（弓箭包、腰包／胸包）／後背（雙肩包）／側背（郵差包、斜背包、肩背包與其他）；錢包／卡夾不畫
   function bagStyleOf(it){
@@ -12026,11 +12036,17 @@
   }
   // v5.13 B：前開式服裝（可以敞開／上半部扣合／下半部扣合／完全閉合）＝外套、開襟衫、襯衫、層次有「外層」的背心；半拉鍊套頭的不算
   // v5.23.1：依服裝類型的判斷（沒填前襟結構時就是 v5.23 的判斷）
+  // v5.24.1：前襟結構是開合方式的主要來源。前襟結構＝半拉鍊 → 半開襟套頭；前開式衣物填了其他前襟結構 → 不再因舊的半拉鍊標籤當成套頭（標籤保留、不刪）
+  function typeOpenable(it){
+    const T = garmentTypesOf(it)[0];
+    return T === '外套' || T === '開襟衫' || T === '襯衫' || (T === '背心' && layersOf(it).includes('outer'));
+  }
+  function fullClosureSet(it){ return ['鈕扣', '單向拉鍊', '雙向拉鍊', '無扣無拉鍊'].includes(it.frontClosure); }   // 函式宣告：初始化時表單就會用到
   function isFrontOpenableBase(it){
     if(!it || it.virtual) return false;
     const T = garmentTypesOf(it)[0];
-    if(necklinesOf(it).includes('半拉鍊') && T !== '外套') return false;
-    return T === '外套' || T === '開襟衫' || T === '襯衫' || (T === '背心' && layersOf(it).includes('outer'));
+    if(T !== '外套' && (it.frontClosure === '半拉鍊' || (necklinesOf(it).includes('半拉鍊') && !fullClosureSet(it)))) return false;
+    return typeOpenable(it);
   }
   // v5.23.1：前襟結構（單品選填欄位 frontClosure，單選）。和層次（單穿／中層／外層）分開管理；沒填＝結構未確認
   const FRONT_CLOSURES = ['鈕扣', '單向拉鍊', '雙向拉鍊', '半拉鍊', '無扣無拉鍊'];
@@ -12057,6 +12073,8 @@
   function isHalfFrontBase(it){
     if(!it || it.virtual) return false;
     if(garmentTypesOf(it)[0] === '外套') return false;
+    if(it.frontClosure === '半拉鍊') return true;   // v5.24.1：前襟結構是主要來源
+    if(fullClosureSet(it) && typeOpenable(it)) return false;   // 前開式衣物填了全開式結構：以前襟結構為準
     return necklinesOf(it).includes('半拉鍊') || (it.features || []).includes('半拉鍊');
   }
   function isHalfFront(it){
@@ -14602,11 +14620,173 @@
   let compatStyle = null;
   const outfitSecOpen = new Set();   // 搭配設定裡展開中的區塊（重畫時保留）
   // 版本標記：確認手機上開的是不是最新版（每次改版更新）
-  const APP_VERSION = '2026-12-16 v5.24（介面精簡）';
+  const APP_VERSION = '2026-12-16 v5.24.1-beta（重疊標籤整理）';
   const ACCENT_MODE_INFO = {
     free: { label: '自由搭配', desc: '不限制次數，配色檢查通過就可以用（預設）' },
     none: { label: '不使用亮色點綴', desc: '內搭、襪子、帽子、包包只用黑白灰或呼應這套已有的顏色' },
   };
+
+  // ---------- v5.24.1：重複標籤整理（資料維護工具） ----------
+  // 只整理「主要欄位已經記錄同一件事」的設計特徵（第一階段報告 6.1 的安全對應）；動態偵測，不寫死單品。
+  // 不處理：主要欄位沒填、互相衝突、會改變主角判斷、舊版程式還需要的標籤（列在「不會整理」讓你自己看）。
+  // 只改衣櫃與願望清單單品的 features；不動推薦回饋快照、收藏的原始分數、穿搭紀錄。寫入失敗會整份還原。
+  function dupTagPlan(){
+    const plan = { items: [], review: [] };
+    try{
+      const scan = (list, coll) => (list || []).forEach(it => {
+        const f = it.features || [];
+        if(!f.length) return;
+        const nk = Array.isArray(it.neckline) ? it.neckline : (it.neckline ? [it.neckline] : []);
+        const pt = it.patterns || [];
+        const fc = coll === 'wardrobe' ? frontClosureOf(it) : '';
+        const rm = [], rv = [];
+        if(f.includes('高領')){
+          if(nk.includes('高領')) rm.push({ tag: '高領', keep: '領型「高領」' });
+          else rv.push({ tag: '高領', why: nk.length ? `領型是「${nk.join('、')}」，和高領不一致` : '領型沒填' });
+        }
+        if(f.includes('半拉鍊')){
+          if(nk.includes('半拉鍊')) rm.push({ tag: '半拉鍊', keep: `領型「半拉鍊」${fc === '半拉鍊' ? '＋前襟結構「半拉鍊」' : ''}` });
+          else if(fc === '半拉鍊' && garmentTypesOf(it)[0] === '外套') rm.push({ tag: '半拉鍊', keep: '前襟結構「半拉鍊」' });
+          else rv.push({ tag: '半拉鍊', why: fc === '半拉鍊' ? '只有前襟結構記錄半拉鍊，舊版本還要靠這個標籤判斷半開襟' : '前襟結構與領型都沒有半拉鍊' });
+        }
+        if(f.includes('雙拉鍊')){
+          if(fc === '雙向拉鍊') rm.push({ tag: '雙拉鍊', keep: '前襟結構「雙向拉鍊」' });
+          else rv.push({ tag: '雙拉鍊', why: coll !== 'wardrobe' ? '願望清單沒有前襟結構欄位' : fc ? `前襟結構是「${fc}」，和雙拉鍊不一致` : '前襟結構沒填，需要你確認是不是雙向拉鍊' });
+        }
+        if(f.includes('無扣無拉鍊')){
+          if(fc === '無扣無拉鍊') rm.push({ tag: '無扣無拉鍊', keep: '前襟結構「無扣無拉鍊」' });
+          else rv.push({ tag: '無扣無拉鍊', why: coll !== 'wardrobe' ? '願望清單沒有前襟結構欄位' : fc ? `前襟結構是「${fc}」，不一致` : '前襟結構沒填' });
+        }
+        if(f.includes('印花')){
+          if(pt.includes('印花')){
+            const after = { ...it, features: f.filter(x => x !== '印花') };
+            if(isHero(after) === isHero(it)) rm.push({ tag: '印花', keep: '花式「印花」' });
+            else rv.push({ tag: '印花', why: '移除後主角判斷會改變' });
+          }else rv.push({ tag: '印花', why: '花式沒有印花' });
+        }
+        if(f.includes('絎縫')){
+          if(pt.includes('絎縫')) rm.push({ tag: '絎縫', keep: '花式「絎縫」' });
+          else rv.push({ tag: '絎縫', why: '花式沒有絎縫' });
+        }
+        if(rm.length) plan.items.push({ coll, id: it.id, name: it.name || '（未命名）', rm });
+        if(rv.length) plan.review.push({ coll, id: it.id, name: it.name || '（未命名）', rv });
+      });
+      scan(wardrobe, 'wardrobe');
+      scan(wishlist, 'wishlist');
+    }catch(err){
+      console.error('重複標籤偵測失敗', err);
+      return { items: [], review: [], error: true };
+    }
+    return plan;
+  }
+  function dupTagBackupText(){
+    return JSON.stringify({ records, wishlist, wardrobe, wearLog, scoreSettings, outfitSettings, outfitFeedback, inspirations, inspAffinity, customOptions, savedOutfits, recFeedback, exportedAt: new Date().toISOString() });
+  }
+  // 寫入：重新偵測一次，只套用你確認過、而且現在仍然成立的項目；任何一步失敗都把衣櫃與願望清單整份還原
+  function applyDupTagPlan(confirmed){
+    const rawW = localStorage.getItem(WARDROBE_STORAGE_KEY), rawL = localStorage.getItem(WISHLIST_STORAGE_KEY);
+    const memW = JSON.stringify(wardrobe), memL = JSON.stringify(wishlist);
+    const want = new Map(confirmed.map(x => [x.coll + '|' + x.id, new Set(x.rm.map(r => r.tag))]));
+    const fresh = dupTagPlan();
+    let n = 0;
+    try{
+      fresh.items.forEach(x => {
+        const ok = want.get(x.coll + '|' + x.id);
+        if(!ok) return;
+        const tags = x.rm.map(r => r.tag).filter(t => ok.has(t));
+        if(!tags.length) return;
+        const list = x.coll === 'wardrobe' ? wardrobe : wishlist;
+        const it = list.find(y => y.id === x.id);
+        if(!it) return;
+        it.features = (it.features || []).filter(v => !tags.includes(v));
+        n++;
+      });
+      if(!n) return { n: 0 };
+      saveWardrobe(wardrobe);
+      saveWishlist(wishlist);
+      // 讀回檢查：確定真的寫進去了
+      const chkW = JSON.parse(localStorage.getItem(WARDROBE_STORAGE_KEY));
+      const chkL = JSON.parse(localStorage.getItem(WISHLIST_STORAGE_KEY));
+      if(!Array.isArray(chkW) || chkW.length !== wardrobe.length || !Array.isArray(chkL) || chkL.length !== wishlist.length) throw new Error('讀回檢查不符');
+      return { n };
+    }catch(err){
+      console.error('重複標籤整理寫入失敗，已還原', err);
+      wardrobe = JSON.parse(memW);
+      wishlist = JSON.parse(memL);
+      try{
+        if(rawW === null) localStorage.removeItem(WARDROBE_STORAGE_KEY); else localStorage.setItem(WARDROBE_STORAGE_KEY, rawW);
+        if(rawL === null) localStorage.removeItem(WISHLIST_STORAGE_KEY); else localStorage.setItem(WISHLIST_STORAGE_KEY, rawL);
+      }catch(e2){ console.error('還原時寫入失敗', e2); }
+      dataVersion++;
+      return { n: 0, error: true };
+    }
+  }
+  function openDupTagCleaner(){
+    const plan = dupTagPlan();
+    let backedUp = false;
+    const collLabel = c => c === 'wardrobe' ? '衣櫃' : '願望';
+    const row = x => `<div class="py-2" style="border-bottom:1px solid rgba(15,27,45,0.08);"><p class="text-sm"><span class="text-[10px] opacity-50 mr-1">${collLabel(x.coll)}</span>${escapeHtml(x.name)}</p>${x.rm.map(r => `<p class="text-[11px] opacity-70 leading-relaxed">移除設計特徵「${escapeHtml(r.tag)}」・保留 ${escapeHtml(r.keep)}</p>`).join('')}</div>`;
+    const rvRow = x => `<div class="py-1.5"><p class="text-xs"><span class="text-[10px] opacity-50 mr-1">${collLabel(x.coll)}</span>${escapeHtml(x.name)}</p>${x.rv.map(r => `<p class="text-[11px] opacity-60 leading-relaxed">「${escapeHtml(r.tag)}」：${escapeHtml(r.why)}</p>`).join('')}</div>`;
+    function draw(){
+      detailModalContent.innerHTML = `
+        <div class="tag-hole"></div>
+        <p class="font-display text-xs tracking-widest mb-1" style="color:var(--rust);">整理重複標籤</p>
+        <p class="text-xs opacity-60 mb-3 leading-relaxed">下面這些設計特徵，已經由更明確的欄位記錄同一件事。整理只移除重複的設計特徵，不改其他欄位、推薦回饋快照、收藏的原始分數與穿搭紀錄。</p>
+        <p class="text-xs font-medium mb-1">① 預計整理 ${plan.items.length} 件</p>
+        <div class="mb-3" style="max-height:34vh;overflow-y:auto;">${plan.items.map(row).join('')}</div>
+        ${plan.review.length ? `<details class="mb-3"><summary class="text-[11px] opacity-60 py-1" style="min-height:32px;">不會整理的 ${plan.review.length} 件（主要欄位沒填或不一致，請自己到單品確認）</summary><div style="max-height:24vh;overflow-y:auto;">${plan.review.map(rvRow).join('')}</div></details>` : ''}
+        <p class="text-xs font-medium mb-1">② 先備份</p>
+        <div class="grid grid-cols-2 gap-2 mb-1">
+          <button id="dtCopy" type="button" class="btn-press py-2.5 rounded-lg text-xs font-display" style="min-height:44px; background:var(--sage); color:var(--ink);">📋 複製備份文字</button>
+          <button id="dtDown" type="button" class="btn-press py-2.5 rounded-lg text-xs font-display" style="min-height:44px; background:rgba(15,27,45,0.08); color:var(--ink);">⬇ 下載備份檔</button>
+        </div>
+        <p id="dtBkMsg" class="text-[11px] mb-2 leading-relaxed" style="color:var(--rust);">還沒有備份。瀏覽器沒辦法確認備份是否真的存好，請自己確認後再勾選下面的方塊。</p>
+        <label class="flex items-start gap-2 text-xs mb-3" style="min-height:44px;"><input id="dtOk" type="checkbox" class="mt-0.5" style="width:20px;height:20px;" disabled> <span>我已經確認備份存好了（貼到備忘錄或在「檔案」看得到下載的檔案）</span></label>
+        <p id="dtErr" class="text-xs mb-2 hidden" style="color:var(--rust);"></p>
+        <div class="flex gap-2">
+          <button id="dtCancel" type="button" class="btn-press flex-1 py-3 rounded-lg font-display tracking-wide text-sm" style="min-height:44px; background:rgba(15,27,45,0.08); color:var(--ink);">取消</button>
+          <button id="dtGo" type="button" class="btn-press flex-1 py-3 rounded-lg font-display tracking-wide text-sm" style="min-height:44px; background:var(--rust); color:#fff; opacity:.4;" disabled>③ 整理 ${plan.items.length} 件</button>
+        </div>`;
+      detailModal.classList.remove('hidden');
+      const $ = id => document.getElementById(id);
+      const okBox = $('dtOk'), go = $('dtGo'), msg = $('dtBkMsg');
+      const paintGo = () => { go.disabled = !okBox.checked; go.style.opacity = okBox.checked ? '1' : '.4'; };
+      const afterBackup = text => { backedUp = true; okBox.disabled = false; msg.textContent = text; msg.style.color = 'rgba(15,27,45,0.7)'; };
+      $('dtCancel').addEventListener('click', closeDetail);
+      okBox.addEventListener('change', paintGo);
+      $('dtCopy').addEventListener('click', async () => {
+        const data = dupTagBackupText();
+        let copied = false;
+        try{ if(navigator.clipboard && navigator.clipboard.writeText){ await navigator.clipboard.writeText(data); copied = true; } }catch(e){}
+        if(copied) afterBackup('已複製到剪貼簿。複製還不等於存好：請貼到備忘錄或其他地方存起來，確認後再勾選。');
+        else { msg.textContent = '這個瀏覽器沒辦法自動複製，請改用「下載備份檔」，或到右上角的備份面板手動複製。'; msg.style.color = 'var(--rust)'; }
+      });
+      $('dtDown').addEventListener('click', () => {
+        try{
+          const blob = new Blob([dupTagBackupText()], { type: 'text/plain;charset=utf-8' });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url; a.download = `白日衣衫盡_整理標籤前備份_${todayStr()}.txt`;
+          document.body.appendChild(a); a.click(); document.body.removeChild(a);
+          setTimeout(() => URL.revokeObjectURL(url), 1500);
+          afterBackup('已送出下載，但瀏覽器無法確認檔案是否真的存好（iPhone 可能只開了預覽）。請到「檔案」App 確認看得到這個檔案，再勾選。');
+        }catch(e){ msg.textContent = '下載失敗，請改用「複製備份文字」。'; msg.style.color = 'var(--rust)'; }
+      });
+      go.addEventListener('click', () => {
+        if(!backedUp || !okBox.checked) return;
+        go.disabled = true; go.style.opacity = '.4';
+        const r = applyDupTagPlan(plan.items);
+        if(r.error){
+          const e = $('dtErr'); e.textContent = '寫入失敗，衣櫃與願望清單已還原成整理前的樣子，沒有任何改動。'; e.classList.remove('hidden');
+          return;
+        }
+        closeDetail();
+        showToast(r.n ? `已整理 ${r.n} 件單品的重複標籤` : '沒有需要整理的項目');
+        renderWardrobe(); renderWishlist(); renderOutfitSettings();
+      });
+    }
+    draw();
+  }
   function renderOutfitSettings(){
     const wrap = document.getElementById('outfitSettingsPanel');
     const styles = styleOptions();
@@ -14672,7 +14852,18 @@
         <button id="rfClear" type="button" class="btn-press text-[11px] underline" style="color:var(--thread-soft);">清除全部推薦回饋</button>
       </div></details>
       </div>
+      ${(dtp => dtp.items.length ? `<div style="border-top:1px solid rgba(244,239,227,0.1);">
+      ${oSec('maint', '資料維護', `可整理 ${dtp.items.length} 件重複標籤`)}
+        <p class="text-[11px] mb-2 leading-relaxed" style="color:rgba(244,239,227,0.5);">有些單品的設計特徵和領型、前襟結構或花式記了同一件事。整理前會列出每一件、先備份，你確認後才寫入；不整理也不影響使用。</p>
+        <button id="dtOpen" type="button" class="btn-press w-full py-2.5 rounded-lg text-xs font-display mb-2" style="min-height:44px; background:rgba(244,239,227,0.08); color:var(--paper); border:1px solid rgba(244,239,227,0.18);">查看並整理重複標籤（${dtp.items.length} 件）</button>
+      </div></details>
+      </div>` : '')(dupTagPlan())}
       <p class="text-[10px] mt-3 text-right" style="color:rgba(244,239,227,0.35);">版本 ${APP_VERSION}</p>`;
+    const dtOpen = wrap.querySelector('#dtOpen');
+    if(dtOpen) dtOpen.addEventListener('click', openDupTagCleaner);
+    // 外層「搭配設定」摘要：有可整理的重複標籤時補上「資料維護」，方便找到
+    const sumEl = wrap.parentElement && wrap.parentElement.querySelector('summary');
+    if(sumEl){ const base = sumEl.dataset.base || (sumEl.dataset.base = sumEl.textContent); sumEl.textContent = dtOpen ? base.replace(/）\s*$/, '、資料維護）') : base; }
     const owPrev = wrap.querySelector('#owPrev');
     if(owPrev) owPrev.addEventListener('click', ()=>{
       outfitSettings.weights = { ...outfitSettings.prevWeights };
