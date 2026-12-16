@@ -12036,7 +12036,7 @@
   }
   // v5.13 B：前開式服裝（可以敞開／上半部扣合／下半部扣合／完全閉合）＝外套、開襟衫、襯衫、層次有「外層」的背心；半拉鍊套頭的不算
   // v5.23.1：依服裝類型的判斷（沒填前襟結構時就是 v5.23 的判斷）
-  // v5.24.1：前襟結構是開合方式的主要來源。前襟結構＝半拉鍊 → 半開襟套頭；前開式衣物填了其他前襟結構 → 不再因舊的半拉鍊標籤當成套頭（標籤保留、不刪）
+  // v5.24.1：前襟結構是開合方式的主要來源：前開式衣物填了全開式前襟結構 → 不再因舊的半拉鍊標籤當成套頭（標籤保留、不刪）
   function typeOpenable(it){
     const T = garmentTypesOf(it)[0];
     return T === '外套' || T === '開襟衫' || T === '襯衫' || (T === '背心' && layersOf(it).includes('outer'));
@@ -12045,7 +12045,7 @@
   function isFrontOpenableBase(it){
     if(!it || it.virtual) return false;
     const T = garmentTypesOf(it)[0];
-    if(T !== '外套' && (it.frontClosure === '半拉鍊' || (necklinesOf(it).includes('半拉鍊') && !fullClosureSet(it)))) return false;
+    if(T !== '外套' && necklinesOf(it).includes('半拉鍊') && !fullClosureSet(it)) return false;
     return typeOpenable(it);
   }
   // v5.23.1：前襟結構（單品選填欄位 frontClosure，單選）。和層次（單穿／中層／外層）分開管理；沒填＝結構未確認
@@ -12073,8 +12073,9 @@
   function isHalfFrontBase(it){
     if(!it || it.virtual) return false;
     if(garmentTypesOf(it)[0] === '外套') return false;
-    if(it.frontClosure === '半拉鍊') return true;   // v5.24.1：前襟結構是主要來源
-    if(fullClosureSet(it) && typeOpenable(it)) return false;   // 前開式衣物填了全開式結構：以前襟結構為準
+    // v5.24.1：前開式衣物填了全開式結構 → 以前襟結構為準，舊的半拉鍊標籤不再讓它變成套頭。
+    // 前襟結構＝半拉鍊仍照 v5.23.1：只用在本來就可以記錄前襟的單品（isHalfFront 會讀），不讓 T 恤這類單品只靠前襟值變成半開襟
+    if(fullClosureSet(it) && typeOpenable(it)) return false;
     return necklinesOf(it).includes('半拉鍊') || (it.features || []).includes('半拉鍊');
   }
   function isHalfFront(it){
@@ -14647,7 +14648,7 @@
         if(f.includes('半拉鍊')){
           if(nk.includes('半拉鍊')) rm.push({ tag: '半拉鍊', keep: `領型「半拉鍊」${fc === '半拉鍊' ? '＋前襟結構「半拉鍊」' : ''}` });
           else if(fc === '半拉鍊' && garmentTypesOf(it)[0] === '外套') rm.push({ tag: '半拉鍊', keep: '前襟結構「半拉鍊」' });
-          else rv.push({ tag: '半拉鍊', why: fc === '半拉鍊' ? '只有前襟結構記錄半拉鍊，舊版本還要靠這個標籤判斷半開襟' : '前襟結構與領型都沒有半拉鍊' });
+          else rv.push({ tag: '半拉鍊', why: fc === '半拉鍊' ? '只有前襟結構記錄半拉鍊；半開襟判斷還要靠這個標籤或領型，先保留' : '前襟結構與領型都沒有半拉鍊' });
         }
         if(f.includes('雙拉鍊')){
           if(fc === '雙向拉鍊') rm.push({ tag: '雙拉鍊', keep: '前襟結構「雙向拉鍊」' });
