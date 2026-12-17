@@ -13447,6 +13447,8 @@
     budgetMul: 1.2,     // 補充階段總時間上限＝主池建立時間 × 這個倍數…
     budgetMin: 2500,    // …但至少這麼多毫秒
     chunk: 30,
+    skelCap: 2,         // alpha.2.3：補充搭配裡，同一個造型骨架（外層＋中層＋看得到的主要上衣＋下身）最多幾套；0＝不限（＝alpha.2）
+    skelSecond: 'diff', // 同骨架的第二套起：'diff'＝要和已選的同骨架搭配有不同的可見配色、露層位置或穿著形態才收；'any'＝依分數直接收
   };
   const v6Neutral = it => !!it && colorClassOf(((it.colors || [])[0]) || '') === 'neutral';
   const v6Plain = it => !(it.patterns || []).some(x => x && x !== '素色');
@@ -13518,6 +13520,7 @@
     const budget = Math.max(cfg.budgetMin, ((ex.stats && ex.stats.buildMs) || 0) * cfg.budgetMul);
     const info = { on: true, budget: Math.round(budget), share: [], tried: [], chosen: [], fallback: null, ms: 0, A: null, B: null };
     const lists = ex._lists;
+    let skelAll = new Map();   // alpha.2.3：已採用意圖的骨架 → 已選搭配的可見差異簽名
     const mainPool = ex.pools.main.zones.flat();
     let queue = [], cur = null, finished = false;
     const fail = why => { info.fallback = why; finished = true; info.ms = Math.round(performance.now() - T0); };
@@ -13562,14 +13565,23 @@
       const strictFresh = fresh.filter(o => o._ex.wx === 'strict' && o._ex.style !== 'relaxed');
       const good = strictFresh.filter(o => o.total >= info.floorA).sort((a, b) => b.total - a.total);
       // 只併入分數達主池底線的新搭配；依分數挑，同一件非鎖定核心單品最多 itemCap 次、每個意圖最多 maxAdd 套
+      // alpha.2.3：同一造型骨架最多 skelCap 套（跨意圖共用計數）；第二套起要有實質視覺差異（不含只換鞋、襪、帽、包）
       const cnt = new Map(), pick = [];
+      let skelSkip = 0; const skel = new Map(skelAll);
       good.forEach(o => { if(pick.length >= cfg.maxAdd) return; const ids = CORE_ROLES.map(r => o.parts[r]).filter(it => it && !it.virtual && !ex.lockedIds.has(it.id)).map(it => it.id);
-        if(ids.some(id => (cnt.get(id) || 0) >= cfg.itemCap)) return; ids.forEach(id => cnt.set(id, (cnt.get(id) || 0) + 1)); pick.push(o); });
-      Object.assign(rec, { built: built.length, matched: matched.length, dupMain: matched.length - fresh.length, fresh: fresh.length, freshStrict: strictFresh.length, freshOverFloorA: good.length, picked: pick.length, pickedItems: cnt.size,
+        if(ids.some(id => (cnt.get(id) || 0) >= cfg.itemCap)) return;
+        if(cfg.skelCap){
+          const k = v6SkelOf(o), had = skel.get(k) || [];
+          if(had.length >= cfg.skelCap){ skelSkip++; return; }
+          if(had.length && cfg.skelSecond === 'diff'){ const v = v6VisSigOf(o); if(had.includes(v)){ skelSkip++; return; } }
+          skel.set(k, had.concat(v6VisSigOf(o)));
+        }
+        ids.forEach(id => cnt.set(id, (cnt.get(id) || 0) + 1)); pick.push(o); });
+      Object.assign(rec, { built: built.length, matched: matched.length, dupMain: matched.length - fresh.length, fresh: fresh.length, freshStrict: strictFresh.length, freshOverFloorA: good.length, picked: pick.length, pickedItems: cnt.size, skelSkip,
         best: matched.length ? Math.round(Math.max(...matched.map(o => o.total)) * 100) / 100 : null, ms: Math.round(performance.now() - t0) });
       if(pick.length >= cfg.minNew){
         pick.forEach(o => { o._src = 'intent'; o._intent = q.def.id; o._intentLabel = q.def.label; });
-        rec.result = '採用'; rec._fresh = pick; info.chosen.push(rec);
+        rec.result = '採用'; rec._fresh = pick; info.chosen.push(rec); skelAll = skel;
       }else rec.result = good.length ? `新增且達底線、分散後只有 ${pick.length} 套，不足 ${cfg.minNew} 套，不採用` : '沒有新增且達品質底線的搭配，不採用';
       info.tried.push(rec);
     };
@@ -13613,6 +13625,19 @@
     return { info, step, progress: () => cur ? `${cur.rec.label}（${cur.i}／${cur.res.job.n}）` : '' };
   }
   function v6IntentRunSync(ex, state, opt){ const r = v6IntentRunner(ex, state, opt); let g = 0; while(!r.step() && g++ < 100000); ex.intent = r.info; return r.info; }
+  // alpha.2.3：造型骨架＝外層＋中層＋下身；沒有外層與中層，或剖面判定主要上衣有外露位置時，主要上衣也算進骨架
+  function v6SkelOf(o){ const id = r => o.parts[r] && !o.parts[r].virtual ? (o.parts[r]._orig || o.parts[r]).id : '-';
+    let showBase = !(o.parts.outer && !o.parts.outer.virtual) && !(o.parts.mid && !o.parts.mid.virtual);
+    if(!showBase){ const p = v6ProfileOf(o); const b = p && p.B && p.B.base; showBase = !!(b && (b.sites || []).some(x => x.state === 'yes')); }
+    return [id('outer'), id('mid'), showBase ? id('base') : '·', id('bottom')].join('|'); }
+  // alpha.2.3：同骨架之間的可見差異簽名＝上身看得到的各層顏色＋各層外露位置＋穿著形態（收束／正反面／前襟）；不含鞋、襪、帽、包
+  function v6VisSigOf(o){ const p = v6ProfileOf(o); const out = [];
+    PF_UPPER.forEach(r => { const it = o.parts[r]; if(!it || it.virtual) return;
+      const b = p && p.B && p.B[r]; const vis = b && b.visible ? pfIsVis(b.visible.v) : true;
+      const sites = b ? (b.sites || []).filter(x => x.state === 'yes').map(x => x.site).sort().join('') : '';
+      out.push(`${r}:${vis ? ((it.colors || [])[0] || '') : '-'}:${sites}:${it._cinch ? 'C' : ''}${it._side === 'B' ? 'B' : ''}${it._front || ''}`); });
+    const bt = o.parts.bottom; if(bt) out.push(`bottom:${bt._cinch ? 'C' : ''}${bt._side === 'B' ? 'B' : ''}`);
+    return out.join('|'); }
   // ==================== v6.0-alpha.2 結束 ====================
   function scoreOutfit(parts, ctx){
     const core = CORE_ROLES.map(r => parts[r]).filter(Boolean);
@@ -15499,7 +15524,7 @@
   let compatStyle = null;
   const outfitSecOpen = new Set();   // 搭配設定裡展開中的區塊（重畫時保留）
   // 版本標記：確認手機上開的是不是最新版（每次改版更新）
-  const APP_VERSION = '2026-12-17 v6.0-alpha.2（意圖補充池）';
+  const APP_VERSION = '2026-12-17 v6.0-alpha.2.3（意圖補充池＋骨架去重）';
   const ACCENT_MODE_INFO = {
     free: { label: '自由搭配', desc: '不限制次數，配色檢查通過就可以用（預設）' },
     none: { label: '不使用亮色點綴', desc: '內搭、襪子、帽子、包包只用黑白灰或呼應這套已有的顏色' },
