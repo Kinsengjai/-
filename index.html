@@ -7262,7 +7262,7 @@
     if(U.cov < WISH_SIM_CFG.minCov) U.v = null;
     return { vis: V.v, visCov: V.cov, use: U.v, useCov: U.cov, visComps: vis, useComps: use, color: col };
   }
-  // 風格相似：rankedStyles（已排除百搭、內著）＋順位權重 1／0.6／0.35 的餘弦相似
+  // 風格相似：rankedStyles（有效風格順位，v5.24.2 起排除百搭、內著後重新編號）＋順位權重 1／0.6／0.35 的餘弦相似
   function wsStyleSim(a, b){
     const A = rankedStyles(a), B = rankedStyles(b);
     if(!A.length || !B.length) return null;
@@ -7883,7 +7883,7 @@
   const wpBought = () => wishlist.filter(wpIsBought);
   function wpPurposeOf(w){ const p = w && w.purpose; return p && typeof p === 'object' ? { main: p.main || '', also: Array.isArray(p.also) ? p.also.filter(Boolean) : [], target: p.target || '', note: p.note || '' } : { main: '', also: [], target: '', note: '' }; }
   const wpHasPurpose = (w, k) => { const p = wpPurposeOf(w); return p.main === k || p.also.includes(k); };
-  const wpIsSport = it => categoriesOf(it).includes('跑步用品') || slotOfCategories(categoriesOf(it)) === 'sport' || (it.styles || [])[0] === '運動跑步';
+  const wpIsSport = it => categoriesOf(it).includes('跑步用品') || slotOfCategories(categoriesOf(it)) === 'sport' || effStyles(it)[0] === '運動跑步';
   const wpH = s => escapeHtml(String(s == null ? '' : s));
 
   // ---- 購買目的：表單元件（新增與編輯共用；全部選填）----
@@ -7977,7 +7977,7 @@
     if(band) n.push({ k: 'temp', label: `適穿氣溫約 ${band[0]}～${band[1]}°C（研究參考）`, v: band, must: true, sub: true });
     (it.functions || []).forEach(f => n.push({ k: 'fn', label: '機能：' + f, v: f, must: true, sub: true }));
     if((it.seasons || []).length) n.push({ k: 'season', label: '季節：' + it.seasons.join('、'), v: [...it.seasons], must: true });
-    if((it.features || []).includes('百搭')) n.push({ k: 'versatile', label: '百搭', v: true, must: true });
+    if(isVersatile(it)) n.push({ k: 'versatile', label: '百搭', v: true, must: true });
     return n;
   }
   function wpNeedState(nd, w){
@@ -7992,7 +7992,7 @@
       return 0;
     }
     if(nd.k === 'season'){ const s = w.seasons || []; if(!s.length) return null; const hit = nd.v.filter(x => s.includes(x)).length; return hit === nd.v.length ? 1 : hit ? 0.5 : 0; }
-    if(nd.k === 'versatile'){ return (w.features || []).includes('百搭') ? 1 : null; }   // 沒標百搭＝未知；中性色／跨風格只當參考
+    if(nd.k === 'versatile'){ return isVersatile(w) ? 1 : null; }   // v5.24.2：新舊表示法都讀   // 沒標百搭＝未知；中性色／跨風格只當參考
     return null;
   }
   function wpCoverage(it){
@@ -8037,7 +8037,7 @@
   function wpStyleStats(){
     const worn = new Set(wearLog.flatMap(l => l.itemIds || []));
     const m = {};
-    ownedItems().forEach(w => { const s = (w.styles || [])[0]; if(!s) return; const o = m[s] || (m[s] = { n: 0, hi: 0, worn: 0 }); o.n++; if((w.rating || 0) >= 4) o.hi++; if(worn.has(w.id)) o.worn++; });
+    ownedItems().forEach(w => { const s = effStyles(w)[0]; /* v5.24.2：第一風格＝有效順位第一 */ if(!s) return; const o = m[s] || (m[s] = { n: 0, hi: 0, worn: 0 }); o.n++; if((w.rating || 0) >= 4) o.hi++; if(worn.has(w.id)) o.worn++; });
     return m;
   }
   function wpAesthetic(it, stats){
@@ -8061,7 +8061,7 @@
       if((it.materials || []).length) rows.push([`材質：${it.materials.join('、')}`, '描述', 'info']);
     }
     let prefTop2 = false;
-    (it.styles || []).forEach((s, i) => {
+    effStyles(it).forEach((s, i) => {   // v5.24.2：#順位＝有效順位
       if(WP_PREF_STYLES[s] && !(s === '正式' && kind === 'apparel' && fitOk === false)){ rows.push([`風格 #${i + 1}：${s}`, `已確認偏好（${WP_PREF_STYLES[s]}）`, 'ok']); if(i < 2) prefTop2 = true; }
       else { const st = stats[s]; rows.push([`風格 #${i + 1}：${s}`, st ? `推論參考：衣櫃第一風格 ${st.n} 件，其中 4～5★ ${st.hi} 件、有穿著紀錄 ${st.worn} 件` : '推論參考：衣櫃沒有以此為第一風格的單品', 'infer']); }
     });
@@ -9688,7 +9688,7 @@
     const parts = logToParts(e);
     if(!parts.base && !parts.bottom) return null;
     const core = CORE_ROLES.map(r => parts[r]).filter(Boolean);
-    if(!core.some(it => (it.styles || []).length)) return null;
+    if(!core.some(it => effStyles(it).length)) return null;
     const st = styleCheck(parts, { styles: [], suit: 'auto' });
     return { score: Math.round(st.score * 100), axis: st.axis, off: st.off, scattered: st.scattered, known: st.known, n: core.length };
   }
@@ -11522,6 +11522,11 @@
 
   // ---- 風格主軸（Step 1）：依各單品的風格排名與份量，找出主要風格與次要風格 ----
   const STYLE_GENERIC = ['百搭', '內著'];
+  // v5.24.2：有效風格順位＝排除通用標籤（百搭、內著）後，依原始相對順序重新編號的第 1、2、3…個風格。
+  // 原始 styles 資料與表單的 ①②③ 顯示完全保留；所有『第幾順位／第一風格／前 N 個風格／有沒有風格』的判斷都讀這裡。
+  // 百搭＝跨風格橋接屬性（isVersatile，新舊表示法都讀；只作用在主軸貼合 0.65 下限與購買決策功能涵蓋），內著＝穿法；兩者都不佔順位。
+  // 註：styleCompat2 的百搭／內著分支、以及相容表裡『百搭／內著 × 某風格』的設定，因為主軸永遠不會是通用標籤，引擎實際上不會讀到（保留不動）。
+  function effStyles(it){ return ((it && it.styles) || []).filter(s => !STYLE_GENERIC.includes(s)); }
   // v5.09 相容層：單品是否『百搭』＝設計特徵有『百搭』，或舊資料風格陣列裡還留著『百搭』（舊備份、尚未重新儲存的單品）。不改寫任何資料。
   const isVersatile = it => !!it && ((it.features || []).includes('百搭') || (it.styles || []).includes('百搭'));
   // 百搭的橋接值：高於『普通』(0.55)、低於『相容』(0.85)，與風格順位無關，且只在單品沒有更貼近主軸的風格時才有作用；
@@ -11540,7 +11545,8 @@
   const STYLE_RANK_W = [1, 0.6, 0.35];
   const STYLE_RANK_F = [1, 0.85, 0.7];   // 「最好的一組」依順位打折：第三順位相容不能跟第一順位相容一樣好
   function rankedStyles(it){
-    return (it.styles || []).map((s, i) => ({ s, i })).filter(x => !STYLE_GENERIC.includes(x.s));
+    // v5.24.2：先排除百搭／內著再編順位（以前保留原始位置：『百搭、日系』的日系被當第二順位）
+    return effStyles(it).map((s, i) => ({ s, i }));
   }
   function pairStyleCompat(a, b){
     const A = rankedStyles(a), B = rankedStyles(b);
@@ -11614,7 +11620,7 @@
     });
     fit = wsum ? fit / wsum : 0.6;
     // 單品之間彼此相容（兩兩比對，考慮雙方的風格順位；只標百搭／內著的單品不參與）
-    const known = core.filter(it => (it.styles || []).length);
+    const known = core.filter(it => effStyles(it).length);   // v5.24.2：只標百搭／內著不算有風格
     const ranked = known.filter(it => rankedStyles(it).length);
     let coh = 0.6;
     const clashes = [];
@@ -11642,10 +11648,10 @@
     // 主角單品（存在感最高的那件）一定要真的有主要或次要風格；只是相容的不能當主角，否則整套風格名不副實
     // 你自己指定風格時，主角要有你指定的風格（只有自動補上的次要風格不算）
     const heroStyles = axis.target ? (ctx.styles || []).slice(0, 2) : [axis.main, axis.second].filter(Boolean);
-    const offHeroes = axis.main ? core.filter(it => isHero(it) && (it.styles || []).length && !(it.styles || []).some(x => heroStyles.includes(x))) : [];
+    const offHeroes = axis.main ? core.filter(it => isHero(it) && effStyles(it).length && !effStyles(it).some(x => heroStyles.includes(x))) : [];
     if(offHeroes.length) score -= 0.15 * offHeroes.length;
     // 和主軸最不搭的單品（說明用）
-    const off = core.filter(it => (it.styles || []).length && itemAxisFit(it, axis) < 0.5);
+    const off = core.filter(it => effStyles(it).length && itemAxisFit(it, axis) < 0.5);
     // 「避免」的組合：整套方向明確、衝突都來自同一件（刻意混搭）→ 輕扣；多組衝突又沒有明確方向 → 排除
     const clearAxis = axis.target ? fit >= 0.65 : (axis.share >= 0.4 && !scattered);
     let culprit = null;
@@ -12883,7 +12889,7 @@
     s.co.good.forEach(t => reasons.push(`顏色：${t}`));
     s.pr.good.forEach(t => reasons.push(`輪廓：${t}`));
     const feats = {};
-    CORE_ROLES.forEach(r => { const it = parts[r]; if(it) (it.features || []).forEach(f => { feats[f] = (feats[f] || 0) + 1; }); });
+    CORE_ROLES.forEach(r => { const it = parts[r]; if(it) (it.features || []).filter(f => f !== '百搭').forEach(f => { feats[f] = (feats[f] || 0) + 1; }); });   // v5.24.2：百搭不算視覺細節
     const sharedFeat = Object.entries(feats).filter(([f, c]) => c >= 2).map(([f]) => f);
     if(sharedFeat.length) reasons.push(`細節：${sharedFeat.slice(0, 2).join('、')}在不同單品重複出現`);
     // 層次角色：角色看這套怎麼穿，不綁在單品上（同一件襯衫可以是主體、可脫的中層或外層）
@@ -13531,11 +13537,12 @@
       pairs.sort((a, b) => b.total - a.total);
       pairs = floorSort(pairs);
       // 有鎖定上身層次或套裝時，配對階段先不砍太多
+      const pairsAll = pairs;   // v5.24.2 R：截斷前的合法配對（已通過天氣、不能一起搭）
       pairs = keepCover(pairs, capTop(pairs, lockedLayered.length || ctx.suit === 'yes' ? 400 : CAND_CFG.pairN, CAND_CFG.pairCap, ['base', 'bottom'], lockedIds));
       // ---- Step 4：層次（不強迫；只能內搭的上身才一定要加一層）----
       const midOpts = requireMid ? midsP : [null, ...midsP], outerOpts = requireOuter ? outersP : [null, ...outersP];
-      let layered = [];
-      pairs.forEach(pr => midOpts.forEach(mid => outerOpts.forEach(outer => {
+      const layerFrom = list => { const out = [];
+      list.forEach(pr => midOpts.forEach(mid => outerOpts.forEach(outer => {
         const { base, bottom } = pr.parts;
         if(mid && mid.id === base.id) return;
         if(outer && (outer.id === base.id || (mid && outer.id === mid.id))) return;
@@ -13547,8 +13554,32 @@
         if(noPairClash([base, bottom, mid, outer], ctx)) return;
         if(weatherBlock(p, ctx.w, tol)) return;
         if(wearLogicCheck(p).status === 'no'){ ctx.wearBlocked = (ctx.wearBlocked || 0) + 1; return; }   // 疊穿順序、領口、厚度、版型不合理
-        layered.push(quick(p));
-      })));
+        out.push(quick(p));
+      }))); return out; };
+      let layered = layerFrom(pairs);
+      // ---- v5.24.2 R：最小鎖定救援 ----
+      // 狀態：noLegal＝鎖定單品本來就沒有合法配對（維持原本無結果與提示）；kept＝有配對留下但後續規則組不起來（不救援）；
+      //       rescued＝合法配對被截斷、補回後組得起來；rescuedFail＝補回後仍過不了後續規則（維持無結果）
+      if(state._rescue && !layered.length && lockedLayered.length){
+        const keptKey = new Set(pairs.map(x => x.parts.base.id + '|' + x.parts.bottom.id));
+        const info = { tol, items: [], added: 0, built: 0, state: 'noLegal' };
+        const add = [];
+        lockedLayered.forEach(it => {
+          const legal = pairsAll.filter(x => x.parts.base.id === it.id);
+          if(!legal.length) return;
+          const kept = legal.filter(x => keptKey.has(x.parts.base.id + '|' + x.parts.bottom.id)).length;
+          info.items.push({ id: it.id, legal: legal.length, kept });
+          if(kept) return;   // 已有合法配對留下：不救援
+          legal.slice(0, CAND_CFG.pairCap).forEach(x => add.push(x));   // 分數最高的合法配對，最多每件上限組
+        });
+        if(info.items.length) info.state = 'kept';
+        if(add.length){
+          layered = layerFrom(add);   // 照原本的層次、鎖定、套裝、天氣、穿著邏輯重跑，不放寬任何條件
+          info.added = add.length; info.built = layered.length; info.state = layered.length ? 'rescued' : 'rescuedFail';
+          if(layered.length) pairs = pairs.concat(add);
+        }
+        (ctx.lockRescue = ctx.lockRescue || []).push(info);
+      }
       layered.sort((a, b) => b.total - a.total);
       layered = floorSort(layered);
       layered = keepCover(layered, capTop(layered, CAND_CFG.layerN, CAND_CFG.layerCap, ['base', 'bottom', 'mid', 'outer'], lockedIds));
@@ -13573,6 +13604,8 @@
     }
     if(!finalCands.length){
       if(!lockedInnerTop && innerTopRetry && !state._innerTop) return generateOutfits({ ...state, _innerTop: innerTopRetry.id }, maxResults, skip, opts);
+      // v5.24.2 R：不救援時是無結果 → 用救援模式從頭重算一次（只有這種情況才會啟動救援）
+      if(lockedLayered.length && !state._rescue){ const rs = { ...state, _rescue: true }; delete rs._innerTop; return generateOutfits(rs, maxResults, skip, opts); }
       return { outfits: [], missing: [], conflicts: ['鎖定的單品沒辦法組成一套（例如只能內搭的單品需要再有中層或外層）'], ctx };
     }
     finalCands.sort((a, b) => b.total - a.total);
@@ -13584,7 +13617,7 @@
       const simItem = (a, b) => {
         const ca = (a.colors || [])[0], cb = (b.colors || [])[0];
         let v = ca && ca === cb ? 0.5 : (ca && cb && colorClassOf(ca) === 'neutral' && colorClassOf(cb) === 'neutral') ? 0.25 : 0;
-        const sa = (a.styles || []).slice(0, 2), sb = (b.styles || []).slice(0, 2);
+        const sa = effStyles(a).slice(0, 2), sb = effStyles(b).slice(0, 2);   // v5.24.2：有效順位前兩個（百搭／內著不再算共同風格）
         if(sa.some(x => sb.includes(x))) v += 0.3;
         if(a.fit && a.fit === b.fit) v += 0.1;
         if(a.outline && a.outline === b.outline) v += 0.1;
@@ -13852,7 +13885,15 @@
     // v5.11 探索模式：不在這裡挑最終的九套，回傳『逐筆完整配置』的工作，由探索流程分批執行、再建立合格池
     if(opts && opts.job){
       ctx.flDesc = flDesc; ctx.nPicked = picked.length;
-      return { outfits: [], missing: [], conflicts: [], ctx, lockedIds, job: { n: picked.length, step: i => { results[i] = buildFinal(picked[i], { allow: accentMode !== 'none' }); }, finish: () => results.filter(Boolean) } };
+      const stepDone = new Array(picked.length).fill(false);
+      const stepOne = i => { if(stepDone[i]) return; stepDone[i] = true; results[i] = buildFinal(picked[i], { allow: accentMode !== 'none' }); };
+      // v5.24.2 R：用到救援時，先確認至少有一套能完整配置；全部失敗就維持原本的無結果提示（已配置的結果直接沿用，不重算）
+      if((ctx.lockRescue || []).some(x => x.state === 'rescued')){
+        let ok = false;
+        for(let i = 0; i < picked.length && !ok; i++){ stepOne(i); ok = !!results[i]; }
+        if(!ok){ ctx.lockRescue.forEach(x => { if(x.state === 'rescued') x.state = 'rescuedFailFinal'; }); return { outfits: [], missing: [], conflicts: ['鎖定的單品沒辦法組成一套（例如只能內搭的單品需要再有中層或外層）'], ctx }; }
+      }
+      return { outfits: [], missing: [], conflicts: [], ctx, lockedIds, job: { n: picked.length, step: stepOne, finish: () => results.filter(Boolean) } };
     }
     // v5.07：預選依排名逐一完整配置
     const order = picked.map((c, i) => i); if(CAND_CFG.reverseBuild) order.reverse();   // 測試用：改變配置順序，驗證每一套的配置不受順序影響
@@ -13890,6 +13931,8 @@
     tm.sel = performance.now();
     ctx.weatherRelaxed = finals.some(o => o.tol !== 1);
     ctx.timing = { prep: Math.round(tm.pre - tm.t0), build: Math.round(tm.build - tm.pre), select: Math.round(tm.sel - tm.build), total: Math.round(tm.sel - tm.t0), built: picked.length };
+    // v5.24.2 R：救援後仍無法完整配置 → 維持原本的無結果提示
+    if(!finals.length && (ctx.lockRescue || []).some(x => x.state === 'rescued')){ ctx.lockRescue.forEach(x => { if(x.state === 'rescued') x.state = 'rescuedFailFinal'; }); return { outfits: [], missing: [], conflicts: ['鎖定的單品沒辦法組成一套（例如只能內搭的單品需要再有中層或外層）'], ctx }; }
     // 鎖定的內搭和鎖定的上身疊不起來：說清楚原因，不要只給空白結果
     if(!finals.length && lockedInner && ctx.lockedInnerNo)
       return { outfits: [], missing: [], conflicts: [`「${lockedInner.name}」穿在裡面不合適：${ctx.lockedInnerNo.join('；')}`], ctx };
@@ -14621,7 +14664,7 @@
   let compatStyle = null;
   const outfitSecOpen = new Set();   // 搭配設定裡展開中的區塊（重畫時保留）
   // 版本標記：確認手機上開的是不是最新版（每次改版更新）
-  const APP_VERSION = '2026-12-17 v5.24.1（重疊標籤整理）';
+  const APP_VERSION = '2026-12-17 v5.24.2（風格順位一致）';
   const ACCENT_MODE_INFO = {
     free: { label: '自由搭配', desc: '不限制次數，配色檢查通過就可以用（預設）' },
     none: { label: '不使用亮色點綴', desc: '內搭、襪子、帽子、包包只用黑白灰或呼應這套已有的顏色' },
@@ -16069,7 +16112,7 @@
   function inspStyleSim(it, tStyles){
     const rk = [1, 0.6, 0.35];
     let v = 0;
-    (it.styles || []).slice(0, 3).forEach((s, i) => { if(s === tStyles[0]) v = Math.max(v, rk[i]); else if(tStyles[1] && s === tStyles[1]) v = Math.max(v, rk[i] * 0.8); });
+    effStyles(it).slice(0, 3).forEach((s, i) => { if(s === tStyles[0]) v = Math.max(v, rk[i]); else if(tStyles[1] && s === tStyles[1]) v = Math.max(v, rk[i] * 0.8); });
     return v;
   }
 
