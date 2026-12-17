@@ -13429,6 +13429,191 @@
     return [k1, cut, lay, col, p.focus.mode, p.color.lightness, p.material.visibleAxes.length >= 2 ? '材質對比' : '材質一致', p.parts || ''].join('｜');
   }
   // ==================== v6.0-alpha.1 結束 ====================
+  // ==================== v6.0-alpha.2：造型意圖補充池（Hybrid H＋S2-lite，研究開關） ====================
+  // 流程：主要候選池照 v5.24.2 原流程獨立生成（容量不變）→ 用 alpha.1.1 造型剖面看主池裡哪些造型少見
+  //      → 自動挑 1～2 個「少見、天氣與條件允許、衣櫃做得到」的造型意圖 → 用意圖相關屬性縮小單品範圍，
+  //      再用既有引擎完整生成 → 每套用造型剖面重新確認真的達成意圖 → 和主池合併後統一去重、A15 門檻、三區抽選。
+  // 意圖只描述整體效果，不指定品牌或單品；符合意圖不加分、不免扣分、不放寬任何資格。
+  // 意圖搜尋超出預算、找不到候選或出錯時，直接沿用原主池（不會讓原本可推薦的搭配消失）。
+  const V6_INTENT_CFG = {
+    on: true,           // 研究開關：關閉＝與 v5.24.2 完全相同
+    maxIntents: 2,      // 每次最多採用幾個意圖
+    maxTries: 4,        // 最多嘗試幾個意圖（每個嘗試都是一次完整的補充生成）
+    rare: 0.08,         // 主池裡佔比低於這個值才算「少見」
+    minNew: 3,          // 補充池至少要有幾套「主池沒有、真的達成意圖、分數達主池 A15 底線」的新搭配才採用
+    preTop: 60,         // 補充生成的完整配置數（主池是 300；補充池只需要挑出少量新搭配，60 套已足夠，也控制手機運算量）
+    maxAdd: 24,         // 每個意圖最多併入幾套（避免單一意圖用數量壓過主池；不是推薦配額，不保證會被抽到）
+    itemCap: 6,         // 併入的套數裡，同一件非鎖定核心單品最多出現幾次（避免整批都是同一條褲子）
+    budgetMul: 1.2,     // 補充階段總時間上限＝主池建立時間 × 這個倍數…
+    budgetMin: 2500,    // …但至少這麼多毫秒
+    chunk: 30,
+  };
+  const v6Neutral = it => !!it && colorClassOf(((it.colors || [])[0]) || '') === 'neutral';
+  const v6Plain = it => !(it.patterns || []).some(x => x && x !== '素色');
+  const v6TopLike = it => slotOf(it) === 'top' || slotOf(it) === 'outer';
+  const v6Wide = (it, n) => { const v = lowerVolume(it); return v !== null && v !== undefined && v >= n; };
+  const v6UpWide = (it, n) => { const v = upperVolume(it); return v !== null && v !== undefined && v >= n; };
+  const v6Tech = it => effStyles(it).some(x => /機能|Techwear|Gorpcore|戶外/.test(x)) || (it.functions || []).length >= 2;
+  const v6Formal = it => effStyles(it).includes('正式') || ['西裝褲'].includes(it.bottomType);
+  // 剖面讀取小工具
+  const v6Vis = (p, r) => !!(p.B[r] && p.B[r].visible && pfIsVis(p.B[r].visible.v));
+  const v6Under = p => PF_UPPER.filter(r => p.B[r] && p.B[r].visible && p.B[r].visible.v !== 'full' && v6Vis(p, r));
+  const v6HemShow = p => PF_UPPER.some(r => p.B[r] && (p.B[r].sites || []).some(x => x.site === 'D' && x.state === 'yes'));
+  const v6Full = (p, parts) => PF_UPPER.filter(r => parts[r] && !parts[r].virtual && p.B[r] && p.B[r].visible && p.B[r].visible.v === 'full');
+  const v6Rel = p => p.volume.relation.v || '';
+  // 意圖目錄：每個意圖＝整體效果的描述（ok：用剖面確認）＋縮小搜尋範圍的單品條件（pre，只刪不符合的非鎖定單品）
+  //            ＋必要時的層次需求（st；使用者已設成「不要」就不適用）。
+  const V6_INTENTS = [
+    { id: 'segWide', label: '上下皆寬＋中段切割＋下擺露層', desc: '上下都有份量，中段用收束、短版或下擺露層切開',
+      pre: it => slotOf(it) === 'top' ? v6UpWide(it, 2) : slotOf(it) === 'bottom' ? v6Wide(it, 2) : true,
+      ok: p => v6Rel(p).startsWith('上下皆寬') && ['自然腰線附近', '偏高'].includes(p.waist.v) && v6HemShow(p) },
+    { id: 'neutralPop', label: '無彩色基底＋局部有彩露層', desc: '大面積是黑白灰，靠看得到的一小塊有彩色收尾',
+      pre: it => slotOf(it) === 'bottom' || slotOf(it) === 'outer' ? v6Neutral(it) : true,
+      ok: (p, parts) => { const full = v6Full(p, parts); if(!full.length || !full.every(r => v6Neutral(parts[r])) || !v6Neutral(parts.bottom)) return false;
+        return v6Under(p).some(r => parts[r] && !parts[r].virtual && !v6Neutral(parts[r])); } },
+    { id: 'formalTech', label: '寬鬆正裝下身＋機能上身', desc: '寬鬆西裝褲或正式感下身，配機能、戶外感的上身',
+      pre: it => slotOf(it) === 'bottom' ? (v6Wide(it, 2) && v6Formal(it)) : (slotOf(it) === 'top' && (it.layers || []).includes('solo')) ? v6Tech(it) : true,
+      ok: (p, parts) => parts.bottom && v6Wide(parts.bottom, 2) && v6Formal(parts.bottom) && PF_UPPER.some(r => parts[r] && !parts[r].virtual && v6Vis(p, r) && v6Tech(parts[r])) },
+    { id: 'lowerLead', label: '下身份量主導＋上身簡約', desc: '下身是最有份量的部分，上身素色、沒有搶眼的設計',
+      pre: it => slotOf(it) === 'bottom' ? v6Wide(it, 3) : v6TopLike(it) ? (!heroSignal(it) && v6Plain(it)) : true,
+      ok: (p, parts) => (p.volume.diff !== null && p.volume.diff <= -0.8 || ['上窄下寬', '上下皆寬（下身較寬）'].includes(v6Rel(p)))
+        && !p.focus2.points.some(q => q.items.some(r => PF_UPPER.includes(r))) && PF_UPPER.every(r => !parts[r] || parts[r].virtual || !v6Vis(p, r) || !heroSignal(parts[r])) },
+    // 組合焦點的判斷刻意保守（alpha.1.1 決策），目前衣櫃的補充生成 0 套達成，先不自動採用，只留在目錄裡統計主池佔比
+    { id: 'comboUpper', auto: false, label: '多層穿搭＋上身組合焦點', desc: '兩層以上的上身互相露出，由組合而不是單件形成重點',
+      pre: it => slotOf(it) !== 'top' || (it.layers || []).includes('inner') || isFrontOpenable(it) || isHalfFront(it) || (Array.isArray(it.neckline) ? it.neckline : [it.neckline]).some(x => /襯衫領|Polo|立領|半拉鍊/.test(x || '')),
+      ok: p => p.focus2.points.some(q => q.sources.includes('組合')) },
+    { id: 'quietTonal', label: '零主角＋同色異材質', desc: '沒有明確主角，同色系裡用不同材質做出層次',
+      pre: it => !(['top', 'outer', 'bottom', 'shoes'].includes(slotOf(it)) && heroSignal(it)),
+      ok: p => p.focus2.n === 0 && (p.material.sameColorDiffMaterial || []).length > 0 },
+    { id: 'threeLayer', label: '看得到的三層上身', desc: '上身三層都實際看得到（不含完全被遮住的內搭）',
+      st: s => s.layerMid === 'none' || s.layerOuter === 'none' ? null : { layerMid: 'require', layerOuter: 'require' },
+      // 天氣：主池生成過程中完全沒有天氣合格的「中層＋外層」組合，代表今天的溫度不適合三層，就不試
+      wx: lists => lists.mainList.some(o => o.parts.mid && !o.parts.mid.virtual && o.parts.outer && !o.parts.outer.virtual),
+      ok: p => p.layers.upperVisible >= 3 },
+  ];
+  function v6IntentPrune(def, lockedIds){
+    return (arr) => { for(let i = arr.length - 1; i >= 0; i--){ const it = arr[i]; if(lockedIds.has(it.id)) continue; let keep = true; try{ keep = !def.pre || def.pre(it); }catch(e){ keep = true; } if(!keep) arr.splice(i, 1); } };
+  }
+  // 判斷能不能試這個意圖：鎖定單品本身要符合縮小條件（意圖配合指定單品，不反過來換掉它）、縮小後上身／下身／鞋還有東西、真的有縮小或加層次需求
+  function v6IntentFeasible(def, state, lockedIds, lists){
+    if(def.auto === false) return { ok: false, why: '研究中，暫不自動採用' };
+    if(def.wx && lists && !def.wx(lists)) return { ok: false, why: '今天的天氣條件做不出這種層次' };
+    const st = def.st ? def.st(state) : {};
+    if(st === null) return { ok: false, why: '你已設定不要這種層次' };
+    const avail = ownedItems().filter(it => itemStatus(it) === 'available' && OUTFIT_SLOTS.includes(slotOf(it)));
+    const lockedBad = avail.filter(it => lockedIds.has(it.id) && def.pre && !def.pre(it));
+    if(lockedBad.length) return { ok: false, why: '指定的單品和這個意圖的方向不合' };
+    const after = avail.slice(); v6IntentPrune(def, lockedIds)(after);
+    const n = s => after.filter(it => slotOf(it) === s).length;
+    if(!n('top') || !n('bottom') || !n('shoes')) return { ok: false, why: '衣櫃裡沒有足夠的單品可以實現' };
+    if(after.length === avail.length && !Object.keys(st).length) return { ok: false, why: '縮小條件沒有排除任何單品，等於重跑主池' };
+    return { ok: true, st, removed: avail.length - after.length };
+  }
+  function v6ProfileOf(o){ if(!o.profile){ try{ o.profile = outfitProfile(o.parts, o.s, { mode: 'rec' }); }catch(err){ o.profile = { err: String((err && err.message) || err) }; } } return o.profile; }
+  function v6IntentMatch(def, o){ const p = v6ProfileOf(o); if(!p || p.err) return false; try{ return !!def.ok(p, o.parts, o); }catch(e){ return false; } }
+  // 補充階段執行器：startExplore 用 setTimeout 分批呼叫 step()；測試可直接連續呼叫到 done。
+  function v6IntentRunner(ex, state, opt){
+    const cfg = Object.assign({}, V6_INTENT_CFG, (opt && opt.cfg) || {});
+    const T0 = performance.now();
+    const budget = Math.max(cfg.budgetMin, ((ex.stats && ex.stats.buildMs) || 0) * cfg.budgetMul);
+    const info = { on: true, budget: Math.round(budget), share: [], tried: [], chosen: [], fallback: null, ms: 0, A: null, B: null };
+    const lists = ex._lists;
+    const mainPool = ex.pools.main.zones.flat();
+    let queue = [], cur = null, finished = false;
+    const fail = why => { info.fallback = why; finished = true; info.ms = Math.round(performance.now() - T0); };
+    try{
+      if(!lists || !mainPool.length) { fail(!mainPool.length ? '主池沒有合格搭配，不做意圖補充' : '主池資料不足'); }
+      else{
+        mainPool.forEach(v6ProfileOf);
+        const floorA = ex.pools.main.info.floor;
+        V6_INTENTS.forEach(def => {
+          const hit = mainPool.filter(o => v6IntentMatch(def, o)).length;
+          const share = hit / mainPool.length;
+          const fz = v6IntentFeasible(def, state, ex.lockedIds, lists);
+          info.share.push({ id: def.id, label: def.label, hit, share: Math.round(share * 1000) / 1000, feasible: fz.ok, why: fz.ok ? '' : fz.why });
+          if(share < cfg.rare && fz.ok) queue.push({ def, share, hit, st: fz.st, removed: fz.removed });
+        });
+        queue.sort((a, b) => a.share - b.share || V6_INTENTS.indexOf(a.def) - V6_INTENTS.indexOf(b.def));
+        queue = queue.slice(0, cfg.maxTries);
+        info.floorA = floorA;
+        if(!queue.length) fail('主池裡沒有少見又做得到的造型意圖');
+      }
+    }catch(e){ fail('意圖分析出錯：' + ((e && e.message) || e)); }
+    const startNext = () => {
+      while(queue.length && info.chosen.length < cfg.maxIntents){
+        const q = queue.shift();
+        const t0 = performance.now();
+        const st2 = JSON.parse(JSON.stringify(Object.assign({}, state, q.st || {})));
+        const res = generateOutfits(st2, 9, null, { job: true, preTop: cfg.preTop, pre: v6IntentPrune(q.def, ex.lockedIds) });
+        const rec = { id: q.def.id, label: q.def.label, share: Math.round(q.share * 1000) / 1000, mainHit: q.hit, removed: q.removed, why: `主池 ${ex.pools.main.info.kept} 套裡只有 ${q.hit} 套是這種造型（${(q.share * 100).toFixed(1)}%）` };
+        if(!res.job){ rec.result = '條件下生成不出搭配'; rec.ms = Math.round(performance.now() - t0); info.tried.push(rec); continue; }
+        cur = { q, res, i: 0, t0, rec };
+        return true;
+      }
+      return false;
+    };
+    const closeCur = () => {
+      const { q, res, rec, t0 } = cur; cur = null;
+      const built = res.job.finish();
+      built.forEach(o => exploreClassify(o, ex.ctx, ex.lockedIds));
+      const mainKeys = new Set(lists.mainList.concat(lists.relaxList).map(o => exploreKeyOf(o.parts)));
+      const matched = built.filter(o => v6IntentMatch(q.def, o));
+      const fresh = matched.filter(o => !mainKeys.has(exploreKeyOf(o.parts)));
+      const strictFresh = fresh.filter(o => o._ex.wx === 'strict' && o._ex.style !== 'relaxed');
+      const good = strictFresh.filter(o => o.total >= info.floorA).sort((a, b) => b.total - a.total);
+      // 只併入分數達主池底線的新搭配；依分數挑，同一件非鎖定核心單品最多 itemCap 次、每個意圖最多 maxAdd 套
+      const cnt = new Map(), pick = [];
+      good.forEach(o => { if(pick.length >= cfg.maxAdd) return; const ids = CORE_ROLES.map(r => o.parts[r]).filter(it => it && !it.virtual && !ex.lockedIds.has(it.id)).map(it => it.id);
+        if(ids.some(id => (cnt.get(id) || 0) >= cfg.itemCap)) return; ids.forEach(id => cnt.set(id, (cnt.get(id) || 0) + 1)); pick.push(o); });
+      Object.assign(rec, { built: built.length, matched: matched.length, dupMain: matched.length - fresh.length, fresh: fresh.length, freshStrict: strictFresh.length, freshOverFloorA: good.length, picked: pick.length, pickedItems: cnt.size,
+        best: matched.length ? Math.round(Math.max(...matched.map(o => o.total)) * 100) / 100 : null, ms: Math.round(performance.now() - t0) });
+      if(pick.length >= cfg.minNew){
+        pick.forEach(o => { o._src = 'intent'; o._intent = q.def.id; o._intentLabel = q.def.label; });
+        rec.result = '採用'; rec._fresh = pick; info.chosen.push(rec);
+      }else rec.result = good.length ? `新增且達底線、分散後只有 ${pick.length} 套，不足 ${cfg.minNew} 套，不採用` : '沒有新增且達品質底線的搭配，不採用';
+      info.tried.push(rec);
+    };
+    const merge = () => {
+      info.A = Object.assign({}, ex.pools.main.info);
+      if(!info.chosen.length){ if(!info.fallback) info.fallback = '試過的意圖都沒有足夠的新搭配，沿用主池'; return; }
+      ex.poolsA = ex.pools;   // 研究比較用：原主池
+      const seen = new Set(lists.mainList.concat(lists.relaxList).map(o => exploreKeyOf(o.parts)));
+      const add = [];
+      info.chosen.forEach(c => { c._fresh.forEach(o => { const k = exploreKeyOf(o.parts); if(seen.has(k)) return; seen.add(k); add.push(o); }); delete c._fresh; });
+      const isMain = o => o._ex.wx === 'strict' && o._ex.style !== 'relaxed';
+      lists.mainList.forEach(o => { if(!o._src) o._src = 'main'; }); lists.relaxList.forEach(o => { if(!o._src) o._src = 'main'; });
+      const main = explorePoolOf(lists.mainList.concat(add.filter(isMain)));
+      const relaxed = explorePoolOf(lists.relaxList.concat(add.filter(o => !isMain(o))));
+      [main, relaxed].forEach(P => P.zones.forEach(z => z.forEach(v6ProfileOf)));
+      ex.pools = { main, relaxed };
+      const keptB = main.zones.flat();
+      const keptAkeys = new Set(ex.poolsA.main.zones.flat().map(o => o._k));
+      info.B = Object.assign({}, main.info, { fromIntent: keptB.filter(o => o._src === 'intent').length, mainDropped: [...keptAkeys].filter(k => !keptB.some(o => o._k === k)).length,
+        zoneIntent: main.zones.map(z => z.filter(o => o._src === 'intent').length) });
+    };
+    const step = () => {
+      if(finished) return true;
+      try{
+        if(performance.now() - T0 > budget){
+          if(cur){ cur.rec.result = '超出運算預算，放棄這個意圖'; cur.rec.ms = Math.round(performance.now() - cur.t0); info.tried.push(cur.rec); cur = null; }
+          queue = []; merge(); if(!info.chosen.length) info.fallback = '超出運算預算，沿用主池'; else info.budgetHit = true;
+          finished = true; info.ms = Math.round(performance.now() - T0); return true;
+        }
+        if(!cur && !startNext()){ merge(); finished = true; info.ms = Math.round(performance.now() - T0); return true; }
+        const end = Math.min(cur.res.job.n, cur.i + cfg.chunk);
+        for(; cur.i < end; cur.i++) cur.res.job.step(cur.i);
+        if(cur.i >= cur.res.job.n) closeCur();
+        return false;
+      }catch(e){
+        // 任何錯誤：丟掉意圖結果，原主池不動
+        if(ex.poolsA) ex.pools = ex.poolsA;
+        info.chosen = []; fail('意圖補充出錯，沿用主池：' + ((e && e.message) || e)); return true;
+      }
+    };
+    return { info, step, progress: () => cur ? `${cur.rec.label}（${cur.i}／${cur.res.job.n}）` : '' };
+  }
+  function v6IntentRunSync(ex, state, opt){ const r = v6IntentRunner(ex, state, opt); let g = 0; while(!r.step() && g++ < 100000); ex.intent = r.info; return r.info; }
+  // ==================== v6.0-alpha.2 結束 ====================
   function scoreOutfit(parts, ctx){
     const core = CORE_ROLES.map(r => parts[r]).filter(Boolean);
     const st = styleCheck(parts, ctx);
@@ -13896,6 +14081,7 @@
     // v5.21 購入前模擬：虛擬願望單品只加進這次呼叫的候選，不放進全域 wardrobe；noCool＝不受冷卻天數限制
     const simOpt = opts && opts.sim ? opts.sim : null;
     if(simOpt) (simOpt.items || []).forEach(v => { if(v && OUTFIT_SLOTS.includes(slotOf(v)) && !availAll.some(x => x.id === v.id)) availAll.push(v); });
+    if(opts && typeof opts.pre === 'function') opts.pre(availAll, state);   // v6.0-alpha.2：意圖補充用的前置篩選（只刪非鎖定單品）
     const byId = Object.fromEntries(availAll.map(it => [it.id, it]));
     const locked = (state.locked || []).map(id => byId[id]).filter(Boolean);
     const lockedIds = new Set(locked.map(it => it.id));
@@ -15148,7 +15334,7 @@
     // v6.0-alpha.1：旗標開啟時，只替合格池裡的每一套附上造型剖面（描述資料）；不改資格、分數、排序與抽選
     let profileMs = null;
     if(V6_CFG.profile){ const t0 = performance.now(); [main, relaxed].forEach(P => P.zones.forEach(z => z.forEach(o => { try{ o.profile = outfitProfile(o.parts, o.s, { mode: 'rec' }); }catch(err){ o.profile = { err: String((err && err.message) || err) }; } }))); profileMs = performance.now() - t0; }
-    return { sig: exploreSig(), ctx, lockedIds, mode: 'main', pools: { main, relaxed }, shown: new Set(), shownCount: 0, rounds: 0, builtAt: Date.now(),
+    return { _lists: V6_INTENT_CFG.on ? { mainList, relaxList } : null, sig: exploreSig(), ctx, lockedIds, mode: 'main', pools: { main, relaxed }, shown: new Set(), shownCount: 0, rounds: 0, builtAt: Date.now(),
       stats: Object.assign({ built: built.length, nPicked: ctx.nPicked, strictEligible: mainList.length, relaxEligible: relaxList.length }, profileMs === null ? {} : { profileMs }) };
   }
   function exploreRemaining(ex){ return ex.pools[ex.mode].zones.reduce((n, z) => n + z.length, 0); }
@@ -15210,9 +15396,14 @@
         for(; i < end; i++) res.job.step(i);
         if(i < N){ const m = document.getElementById('otMsg'); if(m) m.textContent = `正在建立合格搭配池…（${i}／${N}）`; setTimeout(stepper, 0); return; }
         const ex = exploreBuild(res, state); ex.stats.buildMs = Math.round(performance.now() - t0);
-        exploreState = ex; exploreSetBusy(false);
-        exploreShow(ex, notice);
-        finishQueued();
+        const done = () => { exploreState = ex; exploreSetBusy(false); exploreShow(ex, notice); finishQueued(); };
+        if(!V6_INTENT_CFG.on){ done(); return; }
+        // v6.0-alpha.2：意圖補充池（研究開關）。出錯、超出預算或找不到新搭配時沿用原主池
+        let runner = null;
+        try{ runner = v6IntentRunner(ex, state); }catch(e){ ex.intent = { on: true, fallback: '意圖補充出錯，沿用主池' }; done(); return; }
+        const im = document.getElementById('otMsg');
+        const istep = () => { const fin = runner.step(); if(!fin){ const pg = runner.progress(); if(im && pg) im.textContent = '正在補充探索少見的造型…' + pg; setTimeout(istep, 0); return; } ex.intent = runner.info; done(); };
+        setTimeout(istep, 0);
       };
       setTimeout(stepper, 0);
     }, 30);
@@ -15307,7 +15498,7 @@
   let compatStyle = null;
   const outfitSecOpen = new Set();   // 搭配設定裡展開中的區塊（重畫時保留）
   // 版本標記：確認手機上開的是不是最新版（每次改版更新）
-  const APP_VERSION = '2026-12-17 v6.0-alpha.1.1（造型理解校準）';
+  const APP_VERSION = '2026-12-17 v6.0-alpha.2（意圖補充池）';
   const ACCENT_MODE_INFO = {
     free: { label: '自由搭配', desc: '不限制次數，配色檢查通過就可以用（預設）' },
     none: { label: '不使用亮色點綴', desc: '內搭、襪子、帽子、包包只用黑白灰或呼應這套已有的顏色' },
@@ -17972,8 +18163,8 @@
     const p = outfitProfile(parts, s, { mode: e._case ? 'sim' : 'log', entry: e });
     return { parts, s, p, partial: !parts.base || !parts.bottom || !parts.shoes ? '缺少上身、下身或鞋，剖面只描述已有的部分' : '' };
   }
-  function pfCard(e){
-    const r = pfProfileOfEntry(e);
+  function pfCard(e, pre){
+    const r = pre || pfProfileOfEntry(e);
     const head = e._case ? `<b>${pfEsc(e._case)}</b> <span style="opacity:.55;font-size:11px;">研究情境（真實單品＋假設穿法）${e._miss ? `・缺 ${e._miss} 件找不到` : ''}</span>` : `<b>${pfEsc(e.date)}</b> ${'★'.repeat(e.rating || 0)} <span style="opacity:.6;font-size:12px;">${pfEsc(e.temp)}°C${e.note ? '・' + pfEsc(e.note).slice(0, 40) : ''}</span>`;
     if(r.na) return `<div class="pfCard" style="background:#fff;border-radius:10px;padding:10px;margin:10px 0;">${head}<p style="color:var(--rust);font-size:12px;">${pfEsc(r.na)}</p></div>`;
     const { parts, s, p } = r;
@@ -18016,13 +18207,14 @@
     const logs = wearLog.slice().sort((a, b) => (b.date || '').localeCompare(a.date || ''));
     const legend = Object.keys(PF_SRC_LABEL).map(pfBadge).join(' ');
     box.innerHTML = `<div style="max-width:720px;margin:0 auto;">
-      <div style="display:flex;justify-content:space-between;align-items:center;"><b style="font-size:16px;">造型剖面研究頁（v6.0-alpha.1.1）</b><button id="v6ProfileClose" type="button" class="btn-press" style="padding:8px 14px;border-radius:8px;background:var(--ink);color:var(--paper);">關閉</button></div>
+      <div style="display:flex;justify-content:space-between;align-items:center;"><b style="font-size:16px;">造型剖面研究頁（v6.0-alpha.2）</b><button id="v6ProfileClose" type="button" class="btn-press" style="padding:8px 14px;border-radius:8px;background:var(--ink);color:var(--paper);">關閉</button></div>
       <p style="font-size:12px;opacity:.75;line-height:1.6;margin-top:6px;">只描述系統怎麼理解每一套穿搭，不評分、不改推薦，也不會改你的紀錄。來源標示：${legend}。面積與可見程度都是估算。</p>
-      <div style="display:flex;gap:6px;margin-top:8px;"><button type="button" data-v6tab="logs" class="v6tab btn-press" style="padding:6px 10px;border-radius:14px;border:1px solid var(--ink);font-size:12px;">我的穿搭紀錄（${logs.length}）</button><button type="button" data-v6tab="cases" class="v6tab btn-press" style="padding:6px 10px;border-radius:14px;border:1px solid var(--ink);font-size:12px;">代表案例</button></div>
+      <div style="display:flex;gap:6px;margin-top:8px;"><button type="button" data-v6tab="logs" class="v6tab btn-press" style="padding:6px 10px;border-radius:14px;border:1px solid var(--ink);font-size:12px;">我的穿搭紀錄（${logs.length}）</button><button type="button" data-v6tab="cases" class="v6tab btn-press" style="padding:6px 10px;border-radius:14px;border:1px solid var(--ink);font-size:12px;">代表案例</button><button type="button" data-v6tab="intent" class="v6tab btn-press" style="padding:6px 10px;border-radius:14px;border:1px solid var(--ink);font-size:12px;">意圖補充 A／B</button></div>
       <div id="v6ProfileList"></div></div>`;
     const list = box.querySelector('#v6ProfileList');
     const show = tab => {
       box.querySelectorAll('.v6tab').forEach(b => { b.style.background = b.dataset.v6tab === tab ? 'var(--ink)' : ''; b.style.color = b.dataset.v6tab === tab ? 'var(--paper)' : ''; });
+      if(tab === 'intent'){ list.innerHTML = v6IntentPanel(); v6IntentBind(list, () => show('intent')); return; }
       const src = tab === 'cases' ? pfCases() : logs;
       list.innerHTML = src.map(e => { try{ return pfCard(e); }catch(err){ return `<div class="pfCard" style="background:#fff;border-radius:10px;padding:10px;margin:10px 0;color:var(--rust);font-size:12px;">${pfEsc(e._case || e.date)}：剖面建立失敗（${pfEsc(err && err.message)}）</div>`; } }).join('');
     };
@@ -18033,6 +18225,60 @@
   if(location.hash === '#v6profile') v6ProfileOpen();
   window.addEventListener('hashchange', () => { if(location.hash === '#v6profile') v6ProfileOpen(); });
   // ==================== v6.0-alpha.1 研究頁結束 ====================
+  // ==================== v6.0-alpha.2 研究頁：意圖補充 A／B（只讀；不寫任何資料） ====================
+  try{ if(sessionStorage.getItem('v6IntentOff') === '1') V6_INTENT_CFG.on = false; }catch(e){}
+  let v6IntentLast = null;   // 研究頁自己跑的比較結果（只在記憶體）
+  function v6IntentCompare(){
+    const st = JSON.parse(JSON.stringify(outfitState));
+    const t0 = performance.now();
+    const res = generateOutfits(JSON.parse(JSON.stringify(st)), 9, null, { job: true, preTop: EXPLORE_CFG.cap });
+    if(!res.job) return { err: '目前條件生成不出搭配（' + ((res.conflicts || []).join('、') || '沒有合格組合') + '）' };
+    for(let i = 0; i < res.job.n; i++) res.job.step(i);
+    const keep = V6_INTENT_CFG.on; V6_INTENT_CFG.on = true;
+    let ex; try{ ex = exploreBuild(res, st); }finally{ V6_INTENT_CFG.on = keep; }
+    ex.stats.buildMs = Math.round(performance.now() - t0);
+    v6IntentRunSync(ex, st);
+    return { ex, st, at: new Date() };
+  }
+  function v6IntentPanel(){
+    const flag = V6_INTENT_CFG.on;
+    const ex = v6IntentLast && v6IntentLast.ex ? v6IntentLast.ex : (exploreState && exploreState.intent ? exploreState : null);
+    const btn = (id, t) => `<button id="${id}" type="button" class="btn-press" style="padding:7px 12px;border-radius:8px;border:1px solid var(--ink);font-size:12px;margin:4px 6px 4px 0;">${t}</button>`;
+    let h = `<div style="background:#fff;border-radius:10px;padding:10px;margin:10px 0;font-size:12px;line-height:1.7;">
+      <b>意圖補充（alpha.2 研究開關）</b>：「幫我搭」目前 <b>${flag ? '有' : '沒有'}</b>使用意圖補充池。<br>
+      <span style="opacity:.7;">開關只存在這個分頁（重新開網頁會回到預設的開啟），不會改你的資料。關閉＝和 v5.24.2 完全一樣。</span><br>
+      ${btn('v6IntentToggle', flag ? '改成不使用（A：既有流程）' : '改成使用（B：既有流程＋意圖補充）')}${btn('v6IntentRun', '用目前的搭配條件比較 A／B')}
+      ${v6IntentLast && v6IntentLast.err ? `<div style="color:var(--rust);">${pfEsc(v6IntentLast.err)}</div>` : ''}
+      ${!ex ? '<div style="opacity:.7;">還沒有結果：先在「幫我搭」按一次（開關要開著），或按上面的比較按鈕。</div>' : ''}</div>`;
+    if(!ex) return h;
+    const I = ex.intent || {};
+    const st = v6IntentLast && v6IntentLast.ex === ex ? v6IntentLast.st : outfitState;
+    const cond = `${st.temp}°C${(st.styles || []).length ? '・' + st.styles.join('＋') : '・不指定風格'}${(st.locked || []).length ? `・鎖定 ${st.locked.length} 件` : ''}`;
+    const A = I.A || (ex.poolsA || ex.pools).main.info, B = I.B;
+    const r1 = x => x === null || x === undefined ? '—' : Math.round(x * 10) / 10;
+    h += `<div style="background:#fff;border-radius:10px;padding:10px;margin:10px 0;font-size:12px;line-height:1.7;">
+      <b>條件</b> ${pfEsc(cond)}・主池建立 ${ex.stats.buildMs || '—'} ms・意圖階段 ${I.ms || 0} ms（上限 ${I.budget || '—'} ms）<br>
+      <b>A 主池</b> ${A.kept} 套・最高 ${r1(A.max)}・底線 ${r1(A.floor)}<br>
+      ${B ? `<b>B 合併後</b> ${B.kept} 套・最高 ${r1(B.max)}・底線 ${r1(B.floor)}・意圖新增 ${B.fromIntent} 套（三區 ${B.zoneIntent.join('／')}）・原主池因底線上升被排除 ${B.mainDropped} 套` : `<b>B</b> 沿用主池：${pfEsc(I.fallback || '')}`}
+      <div class="fsec-title" style="margin-top:6px;">主池裡各種造型意圖的佔比</div>
+      ${(I.share || []).map(x => `・${pfEsc(x.label)}：${x.hit} 套（${(x.share * 100).toFixed(1)}%）${x.feasible ? '' : `<span style="opacity:.6;">・不試：${pfEsc(x.why)}</span>`}`).join('<br>')}
+      <div class="fsec-title" style="margin-top:6px;">試過的意圖</div>
+      ${(I.tried || []).length ? I.tried.map(x => `・<b>${pfEsc(x.label)}</b>：${pfEsc(x.result)}<br><span style="opacity:.75;">${pfEsc(x.why)}；補充生成 ${x.built ?? '—'} 套，真的達成意圖 ${x.matched ?? '—'}，和主池重複 ${x.dupMain ?? '—'}，新增 ${x.fresh ?? '—'}（達 A 底線 ${x.freshOverFloorA ?? '—'}，分散後併入 ${x.picked ?? 0} 套、用到 ${x.pickedItems ?? 0} 件核心單品）・最高 ${r1(x.best)}・${x.ms} ms</span>`).join('<br>') : '（沒有）'}
+    </div>`;
+    const adds = ex.pools.main.zones.flatMap((z, zi) => z.filter(o => o._src === 'intent').map(o => ({ o, zi })));
+    if(adds.length){
+      const items = new Map(); adds.forEach(({ o }) => CORE_ROLES.forEach(r => { const it = o.parts[r]; if(it && !it.virtual) items.set(it.id, (items.get(it.id) || 0) + 1); }));
+      const top = [...items.entries()].sort((a, b) => b[1] - a[1]).slice(0, 3).map(([id, n]) => { const it = wardrobe.find(w => w.id === id); return `${pfEsc(((it && it.name) || id).slice(0, 18))} ${n} 套`; });
+      h += `<div style="font-size:12px;margin:4px 2px;">意圖新增 ${adds.length} 套用到 ${items.size} 件不同核心單品；出現最多：${top.join('、')}</div>`;
+      h += adds.slice(0, 12).map(({ o, zi }) => { try{ const e = Object.assign(outfitFigureEntry(o), { _case: `意圖：${o._intentLabel}・第 ${zi + 1} 區` }); return pfCard(e, { parts: o.parts, s: o.s, p: v6ProfileOf(o) }); }catch(err){ return ''; } }).join('');
+    }
+    return h;
+  }
+  function v6IntentBind(box, rerender){
+    const t = box.querySelector('#v6IntentToggle'); if(t) t.addEventListener('click', () => { V6_INTENT_CFG.on = !V6_INTENT_CFG.on; try{ sessionStorage.setItem('v6IntentOff', V6_INTENT_CFG.on ? '0' : '1'); }catch(e){} exploreState = null; rerender(); });
+    const r = box.querySelector('#v6IntentRun'); if(r) r.addEventListener('click', () => { r.textContent = '計算中…（約數秒）'; r.disabled = true; setTimeout(() => { try{ v6IntentLast = v6IntentCompare(); }catch(err){ v6IntentLast = { err: '比較失敗：' + ((err && err.message) || err) }; } rerender(); }, 30); });
+  }
+  // ==================== v6.0-alpha.2 研究頁結束 ====================
 </script>
 
 </body>
