@@ -13793,6 +13793,16 @@
 
   // 依分數排序，但同一件單品最多出現 cap 次，避免候選全被同幾件佔滿
   // v5.13 A-3：exempt＝不計次數的單品（使用者鎖定的）；總數上限 n 不變
+  // ---- v6.0-alpha.2.4 L4：每件褲子保底（研究開關）----
+  // 配對、層次兩段容量截斷後，若某件符合資格的褲子留下的組數不足 pair／layer 組，就從截斷前的合法清單依分數補回到該數量；
+  // 不足時不強迫補滿；不刪原本留下的；不放寬天氣、疊穿、冷卻、鎖定等任何資格；完整評分與抽選不變。
+  const V6_FLOOR_CFG = { on: true, pair: 3, layer: 4 };
+  function v6BottomFloor(all, kept, k, tag){
+    if(!V6_FLOOR_CFG.on || !k) return kept;
+    const have = new Set(kept), cnt = {}; kept.forEach(c => { const b = c.parts.bottom; if(b) cnt[b.id] = (cnt[b.id] || 0) + 1; });
+    const add = []; all.forEach(c => { const b = c.parts.bottom; if(!b || have.has(c) || (cnt[b.id] || 0) >= k) return; cnt[b.id] = (cnt[b.id] || 0) + 1; c._floor = tag; add.push(c); have.add(c); });
+    return add.length ? kept.concat(add) : kept;
+  }
   function capTop(cands, n, cap, roles, exempt){
     const used = {}, out = [];
     for(const c of cands){
@@ -14390,6 +14400,7 @@
       // 有鎖定上身層次或套裝時，配對階段先不砍太多
       const pairsAll = pairs;   // v5.24.2 R：截斷前的合法配對（已通過天氣、不能一起搭）
       pairs = keepCover(pairs, capTop(pairs, lockedLayered.length || ctx.suit === 'yes' ? 400 : CAND_CFG.pairN, CAND_CFG.pairCap, ['base', 'bottom'], lockedIds));
+      pairs = v6BottomFloor(pairsAll, pairs, V6_FLOOR_CFG.pair, 'pair');   // v6.0-alpha.2.4 L4
       // ---- Step 4：層次（不強迫；只能內搭的上身才一定要加一層）----
       const midOpts = requireMid ? midsP : [null, ...midsP], outerOpts = requireOuter ? outersP : [null, ...outersP];
       const layerFrom = list => { const out = [];
@@ -14405,7 +14416,7 @@
         if(noPairClash([base, bottom, mid, outer], ctx)) return;
         if(weatherBlock(p, ctx.w, tol)) return;
         if(wearLogicCheck(p).status === 'no'){ ctx.wearBlocked = (ctx.wearBlocked || 0) + 1; return; }   // 疊穿順序、領口、厚度、版型不合理
-        out.push(quick(p));
+        { const q = quick(p); if(pr._floor) q._floor = 'pair'; out.push(q); }
       }))); return out; };
       let layered = layerFrom(pairs);
       // ---- v5.24.2 R：最小鎖定救援 ----
@@ -14433,7 +14444,9 @@
       }
       layered.sort((a, b) => b.total - a.total);
       layered = floorSort(layered);
+      const layeredAll = layered;
       layered = keepCover(layered, capTop(layered, CAND_CFG.layerN, CAND_CFG.layerCap, ['base', 'bottom', 'mid', 'outer'], lockedIds));
+      layered = v6BottomFloor(layeredAll, layered, V6_FLOOR_CFG.layer, 'layer');   // v6.0-alpha.2.4 L4
       // ---- Step 5：鞋 ----
       const full = [];
       layered.forEach(l => shoesP.forEach(shoe => {
@@ -15524,7 +15537,7 @@
   let compatStyle = null;
   const outfitSecOpen = new Set();   // 搭配設定裡展開中的區塊（重畫時保留）
   // 版本標記：確認手機上開的是不是最新版（每次改版更新）
-  const APP_VERSION = '2026-12-17 v6.0-alpha.2.3（意圖補充池＋骨架去重）';
+  const APP_VERSION = '2026-12-17 v6.0-alpha.2.4（意圖補充＋骨架去重＋褲子保底）';
   const ACCENT_MODE_INFO = {
     free: { label: '自由搭配', desc: '不限制次數，配色檢查通過就可以用（預設）' },
     none: { label: '不使用亮色點綴', desc: '內搭、襪子、帽子、包包只用黑白灰或呼應這套已有的顏色' },
@@ -18253,6 +18266,7 @@
   // ==================== v6.0-alpha.1 研究頁結束 ====================
   // ==================== v6.0-alpha.2 研究頁：意圖補充 A／B（只讀；不寫任何資料） ====================
   try{ if(sessionStorage.getItem('v6IntentOff') === '1') V6_INTENT_CFG.on = false; }catch(e){}
+  try{ if(sessionStorage.getItem('v6FloorOff') === '1') V6_FLOOR_CFG.on = false; }catch(e){}
   let v6IntentLast = null;   // 研究頁自己跑的比較結果（只在記憶體）
   function v6IntentCompare(){
     const st = JSON.parse(JSON.stringify(outfitState));
@@ -18273,7 +18287,9 @@
     let h = `<div style="background:#fff;border-radius:10px;padding:10px;margin:10px 0;font-size:12px;line-height:1.7;">
       <b>意圖補充（alpha.2 研究開關）</b>：「幫我搭」目前 <b>${flag ? '有' : '沒有'}</b>使用意圖補充池。<br>
       <span style="opacity:.7;">開關只存在這個分頁（重新開網頁會回到預設的開啟），不會改你的資料。關閉＝和 v5.24.2 完全一樣。</span><br>
-      ${btn('v6IntentToggle', flag ? '改成不使用（A：既有流程）' : '改成使用（B：既有流程＋意圖補充）')}${btn('v6IntentRun', '用目前的搭配條件比較 A／B')}
+      ${btn('v6IntentToggle', flag ? '改成不使用（A：既有流程）' : '改成使用（B：既有流程＋意圖補充）')}${btn('v6IntentRun', '用目前的搭配條件比較 A／B')}<br>
+      <b>褲子保底（alpha.2.4 研究開關）</b>：目前 <b>${V6_FLOOR_CFG.on ? '有' : '沒有'}</b>使用（每件褲子在配對階段至少留 3 組、層次階段至少留 4 組；關閉＝alpha.2.3）。<br>
+      ${btn('v6FloorToggle', V6_FLOOR_CFG.on ? '改成不使用褲子保底' : '改成使用褲子保底')}
       ${v6IntentLast && v6IntentLast.err ? `<div style="color:var(--rust);">${pfEsc(v6IntentLast.err)}</div>` : ''}
       ${!ex ? '<div style="opacity:.7;">還沒有結果：先在「幫我搭」按一次（開關要開著），或按上面的比較按鈕。</div>' : ''}</div>`;
     if(!ex) return h;
@@ -18301,6 +18317,7 @@
     return h;
   }
   function v6IntentBind(box, rerender){
+    const tf = box.querySelector('#v6FloorToggle'); if(tf) tf.addEventListener('click', () => { V6_FLOOR_CFG.on = !V6_FLOOR_CFG.on; try{ sessionStorage.setItem('v6FloorOff', V6_FLOOR_CFG.on ? '0' : '1'); }catch(e){} exploreState = null; rerender(); });
     const t = box.querySelector('#v6IntentToggle'); if(t) t.addEventListener('click', () => { V6_INTENT_CFG.on = !V6_INTENT_CFG.on; try{ sessionStorage.setItem('v6IntentOff', V6_INTENT_CFG.on ? '0' : '1'); }catch(e){} exploreState = null; rerender(); });
     const r = box.querySelector('#v6IntentRun'); if(r) r.addEventListener('click', () => { r.textContent = '計算中…（約數秒）'; r.disabled = true; setTimeout(() => { try{ v6IntentLast = v6IntentCompare(); }catch(err){ v6IntentLast = { err: '比較失敗：' + ((err && err.message) || err) }; } rerender(); }, 30); });
   }
