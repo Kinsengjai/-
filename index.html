@@ -12789,6 +12789,396 @@
     return Math.min(2, st.clashes.length) * STYLE_CLASH_PEN * (st.mixOk ? 0.5 : 1);
   }
   const DETACH_SET_BONUS = 5;   // 外殼＋內膽組合的加分（總分 0–100）   // 沒下雨時防水／防潑水鞋的扣分（總分 0–100）
+  // ==================== v6.0-alpha.1 整體造型理解模型（Outfit Profile） ====================
+  // 只描述「這一套實際呈現什麼造型」，不評分、不排序、不改任何候選資格；不新增總分，也不寫入任何資料。
+  // 全部由既有欄位與既有函式推導（proportionCheck、revealCheck、innerHidden、colorInfo、finishContrast、heroScore…），
+  // 每個推導值都標明來源：
+  //   set＝單品明確填寫　worn＝穿搭紀錄裡記錄的實際穿法　auto＝自動推薦選的穿法（不是你實際穿過的）
+  //   default＝沒記錄，系統照預設方式理解（不代表你實際這樣穿）　derived＝由其他屬性推估　na＝資料不足
+  // V6_CFG.profile 關閉（預設）時，正式流程完全不呼叫這裡。
+  const V6_CFG = { profile: true };
+  const PF_SRC_LABEL = { set: '明確填寫', worn: '實際穿著形態', auto: '系統選擇的穿法', default: '未記錄・依系統預設', assumed: '研究假設穿法', derived: '由其他屬性推估', na: '資料不足' };
+  const pfV = (v, src, from) => ({ v: v === undefined ? null : v, src, from: from || '' });
+  const PF_UPPER = ['inner', 'base', 'mid', 'outer'];   // 由內到外
+  const PF_ROLE_LABEL = { outer: '外層', mid: '中層', base: '上衣', inner: '內搭', bottom: '下身', shoes: '鞋', socks: '襪', hat: '帽', bag: '包' };
+  // 單品的原始資料（不受當天穿法影響）：雙面穿的另一面、收起來的形態都回到衣櫃裡那一份
+  function pfRaw(it, lookup){
+    if(!it) return it;
+    const w = (lookup && lookup(it.id)) || (typeof wardrobe !== 'undefined' ? wardrobe.find(x => x.id === it.id) : null);
+    if(w) return w;
+    let r = it;
+    if(r._open) r = r._open;
+    if(r._orig) r = r._orig;
+    return r;
+  }
+  const pfHas = v => Array.isArray(v) ? v.length > 0 : (v !== undefined && v !== null && v !== '');
+  const pfField = (raw, k) => pfV(pfHas(raw[k]) ? raw[k] : null, pfHas(raw[k]) ? 'set' : 'na', k);
+  // ---- A. 單品固有屬性 ----
+  function pfItemA(raw, role){
+    const up = PF_UPPER.includes(role);
+    const nk = listOf(raw.neckline), gt = listOf(raw.garmentType);
+    const legCm = role === 'bottom' ? sizeOf(raw, 'legOpen') : null;
+    const hw = role === 'bottom' ? hemWidth(raw) : null;
+    const fc = frontClosureOf(raw);
+    const fin = listOf(raw.finish);
+    const finDer = ['sheen', 'rough', 'crisp'].map(ax => [ax, finishAxis(raw, ax)]).filter(x => x[1] !== null);
+    return {
+      id: raw.id, name: raw.name, role,
+      type: pfV(gt[0] || garmentTypesOf(raw)[0] || categoriesOf(raw)[0] || null, gt.length ? 'set' : 'derived', gt.length ? 'garmentType' : '品類自動推定'),
+      fit: pfField(raw, 'fit'),
+      volume: pfV(up ? upperVolume(raw) : role === 'bottom' ? lowerVolume(raw) : null, raw.fit ? 'derived' : 'na', '寬鬆程度（FIT_VOL）'),
+      outline: pfField(raw, 'outline'),
+      proportion: pfField(raw, 'proportion'),
+      garmentLen: pfField(raw, 'garmentLen'),
+      shoulder: pfField(raw, 'shoulderType'),
+      hemShape: pfField(raw, 'hemShape'),
+      line: role === 'bottom' ? pfV(lineTypeOf(raw), raw.outline ? 'derived' : 'na', '褲管輪廓（LOW_TAPER）') : null,
+      legOpenCm: role === 'bottom' ? pfV(legCm, legCm !== null ? 'set' : 'na', '尺寸・褲口寬') : null,
+      hemClass: role === 'bottom' ? pfV(hw === null ? null : hemWord(hw), legCm !== null ? 'derived' : hw !== null ? 'derived' : 'na', legCm !== null ? '褲口寬公分換算' : '寬鬆程度＋輪廓推估') : null,
+      neckline: pfV(nk.length ? nk : (up ? necklinesOf(raw) : null), nk.length ? 'set' : up ? 'derived' : 'na', nk.length ? 'neckline' : '品類自動推定'),
+      frontClosure: pfV(fc || null, raw.frontClosure && fc ? 'set' : 'na', 'frontClosure'),
+      colors: pfField(raw, 'colors'), patterns: pfField(raw, 'patterns'), materials: pfField(raw, 'materials'),
+      finish: pfV(fin.length ? fin : (finDer.length ? finDer.map(([ax, v]) => FINISH_AXIS_WORD[ax][v]) : null), fin.length ? 'set' : finDer.length ? 'derived' : 'na', fin.length ? 'finish' : '由材質推估'),
+      warmth: pfV(raw.warmth || suggestWarmth(raw) || null, raw.warmth ? 'set' : 'derived', 'warmth'),
+      shoeVolume: role === 'shoes' ? pfField(raw, 'shoeVolume') : null,
+      presence: pfField(raw, 'presence'),
+      placement: pfField(raw, 'role'),   // 穿搭定位＝你對這件的預期用途（D9），不是這套裡的實際角色
+      styles: pfV(effStyles(raw), effStyles(raw).length ? 'set' : 'na', '有效風格順位'),
+      reversible: isReversible(raw), cinchable: isCinchable(raw)
+    };
+  }
+  const FINISH_AXIS_WORD = { sheen: ['霧面', '光澤'], rough: ['平滑', '紋理'], crisp: ['柔軟', '挺括'] };
+  // ---- B. 實際穿著形態 ----
+  // mode：log＝穿搭紀錄（有記錄＝worn，沒記錄＝default）；rec＝自動推薦（系統選的＝auto）；sim＝研究用合成案例（照 log 規則）
+  function pfItemB(it, raw, role, parts, opt){
+    const e = opt.entry || null, mode = opt.mode || 'log';
+    const rec = mode === 'rec';
+    const W = mode === 'sim' ? 'assumed' : 'worn';   // 研究情境裡指定的穿法不是實際穿著紀錄
+    const id = raw.id;
+    const b = { role };
+    if(e && PF_UPPER.includes(role)) b.layer = pfV(role, e.layerMap && e.layerMap[id] ? W : 'derived', e.layerMap && e.layerMap[id] ? '紀錄的穿著層次' : '依品類推定層次');
+    else b.layer = pfV(role, rec ? 'auto' : 'derived', '');
+    if(isCinchable(raw)){
+      const c = it._cinch ? 'C' : 'O';
+      const recd = e && e.forms && e.forms[id];
+      b.form = pfV(c, rec ? 'auto' : recd ? W : 'default', recd ? '紀錄的收放' : rec ? '推薦選的形態' : '沒記錄＝當作放開');
+    }
+    if(hasFrontState(raw)){
+      const half = isHalfFront(raw);
+      const recd = e && e.fronts && e.fronts[id];
+      const f = pfFrontEff(it, role, opt);
+      b.front = pfV(f, recd ? W : rec ? 'auto' : 'default', half ? (recd ? '紀錄的半開襟狀態' : '沒記錄：疊穿兩種都可，露層照套頭理解') : (recd ? '紀錄的前襟狀態' : role === 'base' ? '沒記錄：當上衣穿＝當作扣合（露層也不看前襟）' : '沒記錄：引擎當作敞開'));
+      b.frontKind = half ? 'half' : 'full';
+    }
+    if(isReversible(raw)){
+      const recd = e && e.sides && e.sides[id];
+      b.side = pfV(it._side === 'B' ? 'B' : 'A', recd ? W : rec ? 'auto' : 'default', recd ? '紀錄的使用面' : '沒記錄＝正面');
+    }
+    return b;
+  }
+  // 這套裡實際採用的前襟理解：有記錄（或推薦選的）就用；沒記錄時，當上衣穿的全開襟當作扣合（露層判斷本來就不看上衣前襟，小人圖也畫全扣），中外層照引擎當敞開；半開襟沒記錄＝套頭（null）
+  function pfFrontEff(it, role, opt){
+    if(!it || it.virtual || !hasFrontState(it)) return null;
+    if(isHalfFront(it)) return halfFrontOf(it);
+    const e = opt && opt.entry, recd = e && e.fronts && e.fronts[(it._orig || it._open || it).id || it.id];
+    if(recd || (opt && opt.mode === 'rec')) return frontOf(it);
+    return role === 'base' ? 'C' : frontOf(it);
+  }
+  // 上身各層的可見程度（描述用，估算）：full 外露／front 從敞開前襟看得到一條／partial 部分扣合後露一部分／edge 只有領口、下擺或袖口露出／hidden 完全看不到
+  function pfVisibility(parts, rv, opt){
+    const vis = {};
+    const ups = PF_UPPER.filter(r => parts[r] && !parts[r].virtual);
+    const vir = PF_UPPER.filter(r => parts[r] && parts[r].virtual);
+    ups.concat(vir).forEach(r => { vis[r] = { level: 'hidden', via: [] }; });
+    const order = PF_UPPER.filter(r => parts[r]);
+    if(!order.length) return vis;
+    const top = order[order.length - 1];
+    vis[top].level = 'full';
+    // 由外往內：外面那層的前襟狀態決定裡面那層看不看得到
+    for(let i = order.length - 2; i >= 0; i--){
+      const r = order[i], over = parts[order[i + 1]];
+      const overVis = vis[order[i + 1]].level;
+      const full = isFrontOpenable(over), half = isHalfFront(over);
+      const f = full ? pfFrontEff(over, order[i + 1], opt) : half ? halfFrontOf(over) : null;
+      let lv = 'hidden';
+      if(overVis === 'full' || overVis === 'front'){
+        if(full && f === 'O') lv = 'front';
+        else if(full && (f === 'P' || f === 'L')) lv = 'partial';
+      }
+      vis[r].level = lv;
+      if(lv !== 'hidden') vis[r].via.push(full ? `${PF_ROLE_LABEL[order[i + 1]]}前襟${FRONT_LABEL[f]}` : '');
+    }
+    (rv.items || []).forEach(x => {
+      const r = order.find(k => parts[k] === x.u);
+      if(!r) return;
+      if(vis[r].level === 'hidden') vis[r].level = 'edge';
+      vis[r].via.push(REVEAL_LABEL[x.type] + (x.ok ? '' : '（不成立）'));
+    });
+    // 引擎對內搭的判斷（innerHidden）另外標出，用來對照
+    if(parts.inner && !parts.inner.virtual) vis.inner.engineHidden = innerHidden(parts);
+    return vis;
+  }
+  const PF_VIS_W = { full: 1, front: 0.45, partial: 0.3, edge: 0.12, hidden: 0 };
+  const PF_VIS_LABEL = { full: '外露', front: '前襟露出一條', partial: '部分露出', edge: '只露領口／下擺／袖口', hidden: '完全看不到' };
+  // ---- C. 整體造型效果 ----
+  function outfitProfile(parts, s, opt){
+    opt = opt || {};
+    const t0 = (typeof performance !== 'undefined' ? performance.now() : Date.now());
+    const lookup = opt.lookup || null;
+    const roles = Object.keys(parts).filter(r => parts[r]);
+    const real = r => parts[r] && !parts[r].virtual;
+    const pr = (s && s.pr) || proportionCheck(parts, null, null);
+    const rv = (s && s.rv) || revealCheck(parts);
+    const A = {}, B = {};
+    roles.forEach(r => { const it = parts[r]; if(it.virtual) return; const raw = pfRaw(it, lookup); A[r] = pfItemA(raw, r); B[r] = pfItemB(it, raw, r, parts, opt); });
+    const vis = pfVisibility(parts, rv, opt);
+    Object.keys(vis).forEach(r => { if(B[r]){ B[r].visible = pfV(vis[r].level, 'derived', '估算：前襟狀態＋露層判斷' + (vis[r].via.filter(Boolean).length ? '（' + vis[r].via.filter(Boolean).join('、') + '）' : '')); if(vis[r].engineHidden !== undefined) B[r].engineInnerHidden = vis[r].engineHidden; } });
+    ['bottom', 'shoes', 'socks', 'hat', 'bag'].forEach(r => { if(B[r]) B[r].visible = pfV(r === 'socks' ? (pr.shorts ? 'partial' : 'edge') : 'full', 'derived', r === 'socks' ? '襪子：短褲露較多、長褲只露腳踝' : ''); });
+    const upTop = parts.outer || parts.mid || parts.base;
+    const upRole = parts.outer ? 'outer' : parts.mid ? 'mid' : parts.base ? 'base' : null;
+    const notes = [];   // 推導限制與不確定
+    // 1) 量感
+    const uv = pr.uv, lv = pr.lv;
+    const volume = {
+      upper: pfV(uv, uv === null ? 'na' : 'derived', `最外層上身（${PF_ROLE_LABEL[upRole] || '—'}）的寬鬆程度`),
+      lower: pfV(lv, lv === null ? 'na' : 'derived', '下身寬鬆程度（褲管線條不計入量感）'),
+      shoes: pfV(pr.sv === undefined ? null : pr.sv, pr.sv === undefined ? 'na' : 'set', '鞋型份量'),
+      relation: pfV(pr.silType ? silNameOf(pr) : null, pr.silType ? 'derived' : 'na', '量感關係（proportionCheck.silType）'),
+      diff: uv !== null && lv !== null ? Math.round((uv - lv) * 10) / 10 : null,
+      bothWide: uv !== null && lv !== null && uv >= 2 && lv >= 2,
+      heavier: uv === null || lv === null ? null : uv - lv >= 0.8 ? 'upper' : lv - uv >= 0.8 ? 'lower' : 'even'
+    };
+    // 2) 單品本身的輪廓（原始 vs 這套的形態）
+    const garmentShape = {};
+    [upRole, 'bottom'].filter(Boolean).forEach(r => {
+      const it = parts[r]; if(!it || it.virtual) return;
+      const raw = pfRaw(it, lookup);
+      const now = r === 'bottom' ? it.outline : it.hemShape;
+      const orig = r === 'bottom' ? raw.outline : raw.hemShape;
+      garmentShape[r] = { outline: raw.outline || null, proportion: raw.proportion || null, len: raw.garmentLen || null, shoulder: raw.shoulderType || null,
+        changed: it._cinch ? `${r === 'bottom' ? '褲管' : '下擺'}：${orig || '—'} → ${now}（收起來）` : null };
+    });
+    // 3) 線條與褲口
+    const bot = parts.bottom && !parts.bottom.virtual ? parts.bottom : null;
+    const hwNow = pr.hw;
+    const line = {
+      type: pfV(pr.lineType ? LINE_TYPE_LABEL[pr.lineType] : null, pr.lineType ? 'derived' : 'na', '褲管線條（相對收窄程度）'),
+      hemAbs: pfV(hwNow === null || hwNow === undefined ? null : hemWord(hwNow), hwNow === null || hwNow === undefined ? 'na' : 'derived', bot && !bot._cinch && sizeOf(bot, 'legOpen') !== null ? `褲口寬 ${sizeOf(bot, 'legOpen')} 公分換算（絕對寬度）` : '寬鬆程度＋輪廓推估（絕對寬度）'),
+      taper: bot ? (LOW_TAPER[bot.outline] === undefined ? null : LOW_TAPER[bot.outline]) : null,
+      cinchedBottom: !!(bot && bot._cinch)
+    };
+    // 4) 腰線與比例切割、結構
+    const cuts = [], structure = [];
+    if(upTop && !upTop.virtual){
+      const raw = pfRaw(upTop, lookup);
+      if(upTop._cinch) cuts.push({ k: 'cinch', text: '下擺收起來，在腰臀之間收住', src: B[upRole] && B[upRole].form ? B[upRole].form.src : 'derived' });
+      else if(['收束下擺', '羅紋下擺'].includes(upTop.hemShape) && upTop.garmentLen !== '長版') cuts.push({ k: 'hem', text: `${upTop.hemShape}在下擺收住`, src: 'set' });
+      if(upTop.garmentLen === '短版') cuts.push({ k: 'short', text: '短版：切割點偏高', src: 'set' });
+      if(upTop.garmentLen === '長版') cuts.push({ k: 'long', text: '長版：切割點落在大腿', src: 'set' });
+      if(raw.proportion === 'Boxy') structure.push({ k: 'boxy', text: 'Boxy：方正的上身結構' });
+      if(['落肩', '微落肩'].includes(raw.shoulderType)) structure.push({ k: 'drop', text: `${raw.shoulderType}：肩線放鬆` });
+      if(['O型', 'A型'].includes(raw.outline)) structure.push({ k: 'flare', text: `${raw.outline}：上身往外擴` });
+      if(listOf(raw.finish).includes('挺括') && !listOf(raw.finish).includes('柔軟')) structure.push({ k: 'stiff', text: '挺括布料撐住形狀' });
+      if(raw.outline === 'X型') structure.push({ k: 'x', text: 'X型：上身本身收腰' });
+    }
+    if(bot && pr.lineType === 'close') structure.push({ k: 'close', text: `${bot.outline}褲口收尾` });
+    if(parts.base && parts.outer && !parts.base.virtual && isFrontOpenable(parts.outer) && frontOf(parts.outer) === 'O') cuts.push({ k: 'vline', text: '外層敞開：前身形成直向分割', src: B.outer && B.outer.front ? B.outer.front.src : 'default' });
+    const waist = cuts.find(c => ['cinch', 'hem', 'short'].includes(c.k)) ? (cuts.some(c => c.k === 'short') ? '偏高' : '自然腰線附近') : cuts.some(c => c.k === 'long') ? '偏低' : '不明顯';
+    // 5) 整套輪廓（只在資料足夠時給粗略傾向，否則未定）
+    let silhouette = null, silWhy = [];
+    if(uv !== null && lv !== null){
+      const up = uv, lo = lv, lt = pr.lineType, flareUp = ['O型', 'A型'].includes(upTop && upTop.outline);
+      const hasCut = cuts.some(c => ['cinch', 'hem', 'short'].includes(c.k));
+      if(up - lo >= 0.8 && lt === 'close'){ silhouette = '上寬下收（倒梯形傾向）'; silWhy.push('上身較寬', '褲口收'); }
+      else if(lo - up >= 0.8 && lt === 'close'){ silhouette = '下身份量大、褲口收（繭型下身）'; silWhy.push('下身較寬', '褲口收'); }
+      else if(lo - up >= 0.8 && lt !== 'close'){ silhouette = '上收下放（梯形傾向）'; silWhy.push('下身較寬', '褲管不收'); }
+      else if(up >= 2 && lo >= 2 && lt === 'straight' && !hasCut && flareUp){ silhouette = '上下皆寬、上身外擴後直落（無收尾）'; silWhy.push('上下都寬', `上身${upTop.outline}`, '直筒', '沒有腰線切割'); }
+      else if(Math.abs(up - lo) < 0.8 && lt === 'straight' && !hasCut && !flareUp){ silhouette = up >= 2 ? '上下皆寬的直線輪廓（H 型傾向）' : '直線輪廓（I／H 型傾向）'; silWhy.push('上下量感相近', '直筒', '沒有腰線切割'); }
+      else if(up >= 2 && lo >= 2 && hasCut){ silhouette = '上下皆寬、中段收住（分段輪廓）'; silWhy.push('上下都寬', cuts.find(c => ['cinch', 'hem', 'short'].includes(c.k)).text); }
+      else if(up >= 2 && lo >= 2 && lt === 'close'){ silhouette = '上下皆寬、褲口收尾（繭型傾向）'; silWhy.push('上下都寬', '褲口收'); }
+    }
+    if(!silhouette){ silhouette = '未定'; notes.push('整套輪廓：現有欄位不足以可靠判定，只描述量感與線條'); }
+    // 6) 層次與露層
+    const ups = PF_UPPER.filter(real);
+    const layers = {
+      worn: roles.filter(real).length,
+      clothes: ['inner', 'base', 'mid', 'outer', 'bottom'].filter(real).length,
+      upperWorn: ups.length,
+      upperWornExInner: ups.filter(r => r !== 'inner').length,
+      upperVisible: ups.filter(r => B[r] && B[r].visible && B[r].visible.v !== 'hidden').length,
+      innerWorn: real('inner'), innerExposed: real('inner') && B.inner && B.inner.visible.v !== 'hidden',
+      reveals: (rv.items || []).map(x => ({ type: x.type, label: REVEAL_LABEL[x.type], u: PF_UPPER.find(r => parts[r] === x.u), o: PF_UPPER.find(r => parts[r] === x.o), ok: x.ok, contrast: x.u && x.o ? revealContrast(x.u, x.o) : null })),
+      revealFn: rv.fn || null,
+      engineRevealPts: rv.pts || 0
+    };
+    // 7) 配色（只算看得到的部分；面積是估算）
+    const cEntries = [];
+    roles.forEach(r => {
+      const it = parts[r]; if(!it || !COLOR_AREA[r]) return;
+      const lvl = B[r] && B[r].visible ? B[r].visible.v : 'full';
+      let a = COLOR_AREA[r];
+      if(PF_UPPER.includes(r)) a = r === upRole ? COLOR_AREA[r] : COLOR_AREA[r] * PF_VIS_W[lvl];
+      if(r === 'socks') a = pr.shorts ? 0.6 : 0.2;
+      if(it.virtual) a = Math.min(a, 0.3);
+      (it.colors || []).forEach((c, i) => { if(c === '多色/花紋') return; const inf = colorInfo(c); if(!inf) return; cEntries.push({ r, c, a: i === 0 ? a : a * 0.25, inf, hidden: a <= 0 }); });
+    });
+    const vc = cEntries.filter(x => x.a > 0);
+    const tot = vc.reduce((s2, x) => s2 + x.a, 0) || 1;
+    const share = f => vc.filter(f).reduce((s2, x) => s2 + x.a, 0) / tot;
+    const hueful = vc.filter(x => x.inf.hueful);
+    const fams = [];
+    hueful.slice().sort((a, b) => b.a - a.a).forEach(x => { const f = fams.find(g => hueGap(g.h, x.inf.h) <= 30); if(f) f.a += x.a; else fams.push({ h: x.inf.h, a: x.a, c: x.c }); });
+    const neutralShare = share(x => colorClassOf(x.c) === 'neutral');
+    const brightShare = share(x => colorClassOf(x.c) === 'bright');
+    const huefulShare = share(x => x.inf.hueful);
+    const chromaAvg = vc.reduce((s2, x) => s2 + x.inf.chroma * x.a, 0) / tot;
+    const L = vc.filter(x => x.a >= 0.9).map(x => x.inf.l);
+    const lRange = L.length >= 2 ? Math.max(...L) - Math.min(...L) : 0;
+    const tags = [];
+    if(!hueful.length) tags.push('無彩（黑白灰）');
+    else if(huefulShare >= 0.5 && fams.length === 1) tags.push(`有彩同色系（${cnOf(fams[0].c)}）`);
+    if(neutralShare >= 0.7) tags.push('中性色為主');
+    if(chromaAvg < 0.1 && brightShare === 0) tags.push('低彩度');
+    const pop = x => colorClassOf(x.c) === 'bright' || (x.inf.hueful && x.inf.chroma >= 0.16 && colorClassOf(x.c) !== 'neutral');
+    const accents = vc.filter(x => pop(x) && x.a <= 1.1);
+    if(accents.length && brightShare + share(x => accents.includes(x)) <= 0.2) tags.push('局部亮色');
+    if(fams.filter(f => f.a / tot >= 0.08).length >= 3) tags.push('多色彩');
+    if(fams.length === 1 && !tags.some(t => t.startsWith('有彩同色系')) && huefulShare >= 0.3) notes.push('配色：只有一個色相族，但有彩面積不到一半（混了較多中性色），不算同色系');
+    if(!tags.length) tags.push(fams.length ? '有彩色與中性色混搭' : '中性色混搭');
+    // 衣服＋鞋的主要配色類型（不含襪、帽、包；給分類鍵用，避免配件小色塊改變整套分類）
+    const coreScheme = (() => {
+      const cc = vc.filter(x => !['socks', 'hat', 'bag'].includes(x.r));
+      const ct = cc.reduce((s2, x) => s2 + x.a, 0) || 1;
+      const hf = cc.filter(x => x.inf.hueful);
+      if(!hf.length) return '無彩';
+      const fs = []; hf.slice().sort((a, b) => b.a - a.a).forEach(x => { const f = fs.find(g => hueGap(g.h, x.inf.h) <= 30); if(f) f.a += x.a; else fs.push({ h: x.inf.h, a: x.a }); });
+      const hs = hf.reduce((s2, x) => s2 + x.a, 0) / ct;
+      if(hs >= 0.5 && fs.length === 1) return '同色系';
+      if(fs.filter(f => f.a / ct >= 0.08).length >= 3) return '多色';
+      if(cc.filter(x => pop(x)).reduce((s2, x) => s2 + x.a, 0) / ct <= 0.2 && cc.some(x => pop(x))) return '點綴';
+      return '混色';
+    })();
+    const lc = lRange >= 0.45 ? '明度對比強' : lRange >= 0.2 ? '明度對比中等' : '明度接近';
+    // 外深內淺／外淺內深：最外層上身 vs 看得到的內層
+    let inOut = null;
+    if(upRole){
+      const inner = PF_UPPER.slice(0, PF_UPPER.indexOf(upRole)).reverse().find(r => real(r) && B[r] && B[r].visible.v !== 'hidden');
+      const io = colorInfo((parts[upRole].colors || [])[0] || ''), ii = inner ? colorInfo((parts[inner].colors || [])[0] || '') : null;
+      if(io && ii && Math.abs(io.l - ii.l) >= 0.18) inOut = { text: io.l < ii.l ? '外深內淺' : '外淺內深', inner, visible: B[inner].visible.v };
+    }
+    // 上下呼應：上身看得到的顏色與下身、鞋共用色名或同色相族
+    const echo = [];
+    const upC = vc.filter(x => PF_UPPER.includes(x.r)), loC = vc.filter(x => ['bottom', 'shoes', 'socks', 'hat', 'bag'].includes(x.r));
+    upC.forEach(u => loC.forEach(l => {
+      const same = u.c === l.c || (u.inf.hueful && l.inf.hueful && hueGap(u.inf.h, l.inf.h) <= 30);
+      if(same && !echo.some(e2 => e2.c === u.c && e2.to === l.r)) echo.push({ c: u.c, from: u.r, to: l.r, exact: u.c === l.c });
+    }));
+    const hiddenColors = cEntries.filter(x => x.a <= 0).map(x => ({ r: x.r, c: x.c }));
+    const color = {
+      tags, coreScheme, lightness: lc, lRange: Math.round(lRange * 100) / 100, inOut, echo,
+      neutralShare: Math.round(neutralShare * 100) / 100, huefulShare: Math.round(huefulShare * 100) / 100, families: fams.map(f => cnOf(f.c)),
+      accents: accents.map(x => ({ r: x.r, c: x.c })), revealCut: rv.fn === 'separate' ? '露層切開同色塊' : rv.fn === 'pop' ? '露層做出局部亮點' : rv.fn === 'transition' ? '露層做明暗過渡' : null,
+      hiddenColors, engineHarmony: s && s.co && s.co.harmony ? s.co.harmony.status : null,
+      areaNote: '面積為估算：沿用引擎配色面積（COLOR_AREA），再依上身各層的可見程度折算；不是實際面積'
+    };
+    // 8) 材質（看得到的衣服）
+    const visClothes = ['outer', 'mid', 'base', 'inner', 'bottom'].filter(r => real(r) && B[r] && B[r].visible && ['full', 'front', 'partial'].includes(B[r].visible.v)).map(r => parts[r]);
+    const texKinds = [...new Set(visClothes.map(textureOf).filter(Boolean))];
+    const axes = finishContrast(visClothes);
+    const sameColDiff = [];
+    for(let i = 0; i < visClothes.length; i++) for(let j = i + 1; j < visClothes.length; j++){
+      const a = visClothes[i], b = visClothes[j];
+      const ca = colorInfo((a.colors || [])[0] || ''), cb = colorInfo((b.colors || [])[0] || '');
+      const near = ca && cb && Math.abs(ca.l - cb.l) < 0.12 && (!ca.hueful && !cb.hueful || (ca.hueful && cb.hueful && hueGap(ca.h, cb.h) <= 30));
+      if(!near) continue;
+      const ax = ['sheen', 'rough', 'crisp'].filter(k => { const x = finishAxis(a, k), y = finishAxis(b, k); return x !== null && y !== null && x !== y; });
+      if(ax.length) sameColDiff.push({ a: a.id, b: b.id, axes: ax.map(k => FINISH_LABEL[k]) });
+    }
+    const material = {
+      labelKinds: texKinds.length,
+      visibleAxes: axes.map(a => FINISH_LABEL[a]),
+      sheenMatte: axes.includes('sheen'), textureContrast: axes.includes('rough'),
+      sameColorDiffMaterial: sameColDiff,
+      note: texKinds.length >= 2 && !axes.length ? '材質標籤不同，但光澤、紋理、挺度上推不出明顯差異' : ''
+    };
+    // 9) 情境式造型角色（描述用；和 isHero／heroSignal 平行，不改評分）
+    const core = ['outer', 'mid', 'base', 'inner', 'bottom', 'shoes', 'socks', 'hat', 'bag'].filter(real);
+    const lowNeutral = huefulShare < 0.25;
+    const ctxRole = {};
+    core.forEach(r => {
+      const it = parts[r], raw = pfRaw(it, lookup);
+      const lvl = B[r] && B[r].visible ? B[r].visible.v : 'full';
+      const vw = PF_VIS_W[lvl] !== undefined ? PF_VIS_W[lvl] : 1;
+      const big = ['outer', 'base', 'mid', 'bottom'].includes(r) && vw >= 0.45 && !(r === 'base' && parts.outer && vw < 1) && !(r === 'mid' && parts.outer && vw < 1);
+      const c0 = (it.colors || [])[0], ci = c0 ? colorInfo(c0) : null;
+      const pats = (it.patterns || []).filter(p => BOLD_PATTERNS.includes(p));
+      const design = [];
+      if(pats.length && vw >= 0.3) design.push(pats[0]);
+      if(c0 && colorClassOf(c0) === 'bright' && vw > 0) design.push(`${c0}色`);
+      if((raw.features || []).some(f => ['印花', '反光'].includes(f)) && vw >= 0.3) design.push((raw.features || []).find(f => ['印花', '反光'].includes(f)));
+      // 顏色跳出來：有彩、夠鮮、不是中性色，而且整套有彩面積不多（低彩度的整套裡才會跳出）
+      const colourPop = ci && vw > 0 && lowNeutral && ci.hueful && ci.chroma >= 0.16 && colorClassOf(c0) !== 'neutral';
+      const strong = raw.presence === '高' || raw.role === '主角單品';
+      const tagsR = [];
+      if(vw === 0) tagsR.push('hidden');
+      else if(big && (design.length || (colourPop && strong))) tagsR.push('focus');
+      else if(r === 'shoes' && design.length && strong) tagsR.push('focus');
+      else if(design.length || colourPop) tagsR.push('accent');
+      if(vw > 0 && c0 && vc.some(x => x.r !== r && (x.c === c0 || (ci && ci.hueful && x.inf.hueful && hueGap(x.inf.h, ci.h) <= 30)) && ((PF_UPPER.includes(r)) !== (PF_UPPER.includes(x.r))))) tagsR.push('echo');
+      if(layers.reveals.some(x => x.ok && parts[x.u] === it)) tagsR.push('cut');
+      if(r === 'bottom' && (pr.lineType === 'close' || (lv !== null && lv >= 2))) tagsR.push('silhouette');
+      if(r === upRole && (structure.some(x => ['boxy', 'flare', 'stiff'].includes(x.k)) || it._cinch)) tagsR.push('silhouette');
+      if(r === 'shoes' && pr.sv === 2 && pr.hw !== null && pr.hw >= 1.9) tagsR.push('silhouette');
+      if(!tagsR.length || (tagsR.length === 1 && tagsR[0] === 'echo')) tagsR.push(ci && !ci.hueful && !pats.length ? 'base' : 'support');
+      ctxRole[r] = { roles: [...new Set(tagsR)], design, visible: lvl, presence: raw.presence || null, placement: raw.role || null,
+        isHero: isHero(raw), heroSignal: heroSignal(raw), heroSignalReversibleOnly: heroSignal(raw) && !(raw.patterns || []).some(p => BOLD_PATTERNS.includes(p)) && !(c0 && colorClassOf(c0) === 'bright') && (raw.features || []).includes('雙面穿') && !(raw.features || []).some(f => ['印花', '反光'].includes(f)) };
+    });
+    const foci = Object.keys(ctxRole).filter(r => ctxRole[r].roles.includes('focus'));
+    let focusMode;
+    if(!foci.length) focusMode = '零主角';
+    else if(foci.length === 1) focusMode = '單一焦點';
+    else {
+      const linked = foci.every((r, i) => i === 0 || (() => { const a = parts[foci[0]], b = parts[r]; return sharedColor(a, b) || sharedPattern(a, b) || sharedMaterial(a, b); })());
+      focusMode = linked ? '多焦點・互相呼應' : '多焦點・互相競爭';
+    }
+    const uncertain = core.filter(r => !pfRaw(parts[r], lookup).presence && ['outer', 'base', 'bottom', 'shoes'].includes(r));
+    if(uncertain.length) notes.push(`焦點：${uncertain.map(r => PF_ROLE_LABEL[r]).join('、')}沒有填存在感，角色判斷不確定`);
+    const engineLead = (pr.lead || []).map(it => roles.find(r => parts[r] === it)).filter(Boolean);
+    const engineHeroes = (pr.heroes || []).map(it => roles.find(r => parts[r] === it)).filter(Boolean);
+    const focus = { mode: focusMode, foci, engineLead, engineHeroes, uncertain: uncertain.length > 0,
+      diff: { onlyEngine: engineLead.filter(r => !foci.includes(r)), onlyContext: foci.filter(r => !engineLead.includes(r)) } };
+    // 10) 風格
+    const ax = styleAxis(parts);
+    const mix = CORE_ROLES.filter(real).map(r => ({ r, st: effStyles(pfRaw(parts[r], lookup))[0] || null })).filter(x => x.st && ax.main && x.st !== ax.main && x.st !== ax.second);
+    const style = { main: ax.main, second: ax.second, share: Math.round((ax.share || 0) * 100) / 100, mixIn: mix, mixed: mix.length > 0 };
+    // 已知不一致（描述用）
+    const inconsist = [];
+    PF_UPPER.forEach(r => { const it = parts[r]; if(it && !it.virtual && isHalfFront(it) && halfFrontOf(it) === null && ['mid', 'outer'].includes(r) && PF_UPPER.slice(0, PF_UPPER.indexOf(r)).some(real)) inconsist.push(`${PF_ROLE_LABEL[r]}半開襟沒記錄：小人圖畫成拉開，露層判斷當套頭`); });
+    PF_UPPER.forEach(r => { const it = parts[r]; if(it && !it.virtual && isFrontOpenable(it) && garmentTypesOf(it)[0] === '襯衫' && ['mid', 'outer'].includes(r) && !(opt.entry && opt.entry.fronts && opt.entry.fronts[it.id]) && opt.mode !== 'rec') inconsist.push(`${PF_ROLE_LABEL[r]}襯衫沒記錄前襟：小人圖畫上半部扣合，露層與配色當敞開`); });
+    if(upTop && upTop._cinch && PF_UPPER.slice(0, PF_UPPER.indexOf(upRole)).some(r => real(r))) inconsist.push('最外層下擺收起來：小人圖下擺上移約 4 公分，露層判斷沒有考慮收束後的下擺高度');
+    if(parts.outer && ['base', 'mid'].some(r => real(r) && B[r].visible.v !== 'full') && isFrontOpenable(parts.outer) && frontOf(parts.outer) !== 'O') inconsist.push('外層扣起來：引擎配色面積仍把裡面那件當 1 份面積計算（沒有依前襟縮小）');
+    if(B.inner && B.inner.engineInnerHidden === false && B.inner.visible && B.inner.visible.v === 'hidden') inconsist.push('內搭：引擎判斷有露出，但剖面依前襟判斷看不到');
+    if(B.inner && B.inner.engineInnerHidden === true && B.inner.visible && B.inner.visible.v !== 'hidden') inconsist.push('內搭：引擎判斷完全遮住，但剖面依前襟判斷看得到');
+    if(Object.values(ctxRole).some(x => x.heroSignalReversibleOnly)) inconsist.push('雙面穿被既有主角判斷（heroSignal）當成設計對比');
+    const ms = (typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0;
+    return { v: 'a1', A, B, volume, garmentShape, line, waist: pfV(waist, upTop ? 'derived' : 'na', cuts.length ? cuts.map(c => c.text).join('；') : '最外層上身沒有收束下擺、短版或長版'), cuts, structure,
+      silhouette: pfV(silhouette, silhouette === '未定' ? 'na' : 'derived', silWhy.join('＋')), layers, color, material, roles: ctxRole, focus, style, notes, inconsist, ms };
+  }
+  // 研究用分類鍵（不取代正式 silKeyOf，不影響抽選）
+  function profileKeyOf(p, level){
+    if(!p) return null;
+    const vol = p.volume.relation.v || '?';
+    const ln = p.line.type.v || '?';
+    const col = p.color.coreScheme;
+    const lay = p.layers.upperVisible >= 2 ? '可見多層' : '單層';
+    const cut = p.waist.v;
+    const k1 = [vol, ln].join('・');
+    if(level === 1) return k1;
+    if(level === 2) return [k1, cut, lay].join('｜');
+    if(level === 3) return [k1, cut, lay, col, p.focus.mode].join('｜');
+    return [k1, cut, lay, col, p.focus.mode, p.color.lightness, p.material.visibleAxes.length >= 2 ? '材質對比' : '材質一致', p.parts || ''].join('｜');
+  }
+  // ==================== v6.0-alpha.1 結束 ====================
   function scoreOutfit(parts, ctx){
     const core = CORE_ROLES.map(r => parts[r]).filter(Boolean);
     const st = styleCheck(parts, ctx);
@@ -14505,8 +14895,11 @@
     const mainList = built.filter(o => o._ex.wx === 'strict' && o._ex.style !== 'relaxed');
     const relaxList = built.filter(o => !(o._ex.wx === 'strict' && o._ex.style !== 'relaxed'));
     const main = explorePoolOf(mainList), relaxed = explorePoolOf(relaxList);
+    // v6.0-alpha.1：旗標開啟時，只替合格池裡的每一套附上造型剖面（描述資料）；不改資格、分數、排序與抽選
+    let profileMs = null;
+    if(V6_CFG.profile){ const t0 = performance.now(); [main, relaxed].forEach(P => P.zones.forEach(z => z.forEach(o => { try{ o.profile = outfitProfile(o.parts, o.s, { mode: 'rec' }); }catch(err){ o.profile = { err: String((err && err.message) || err) }; } }))); profileMs = performance.now() - t0; }
     return { sig: exploreSig(), ctx, lockedIds, mode: 'main', pools: { main, relaxed }, shown: new Set(), shownCount: 0, rounds: 0, builtAt: Date.now(),
-      stats: { built: built.length, nPicked: ctx.nPicked, strictEligible: mainList.length, relaxEligible: relaxList.length } };
+      stats: Object.assign({ built: built.length, nPicked: ctx.nPicked, strictEligible: mainList.length, relaxEligible: relaxList.length }, profileMs === null ? {} : { profileMs }) };
   }
   function exploreRemaining(ex){ return ex.pools[ex.mode].zones.reduce((n, z) => n + z.length, 0); }
   function explorePoolTotal(ex){ return ex.pools[ex.mode].info.kept; }
@@ -14664,7 +15057,7 @@
   let compatStyle = null;
   const outfitSecOpen = new Set();   // 搭配設定裡展開中的區塊（重畫時保留）
   // 版本標記：確認手機上開的是不是最新版（每次改版更新）
-  const APP_VERSION = '2026-12-17 v5.24.2（風格順位一致）';
+  const APP_VERSION = '2026-12-17 v6.0-alpha.1（造型剖面研究）';
   const ACCENT_MODE_INFO = {
     free: { label: '自由搭配', desc: '不限制次數，配色檢查通過就可以用（預設）' },
     none: { label: '不使用亮色點綴', desc: '內搭、襪子、帽子、包包只用黑白灰或呼應這套已有的顏色' },
@@ -17224,6 +17617,133 @@
   renderWardrobe();
   renderWearLogView();
   checkBackupReminder();
+  // ==================== v6.0-alpha.1 造型剖面研究頁（只讀；網址加 #v6profile 才開，沒有正式入口） ====================
+  // 只讀取衣櫃與穿搭紀錄，不寫入任何資料（不改紀錄、不改單品、不改設定）。
+  const PF_SRC_COLOR = { set: '#2f6f4f', worn: '#1d4f91', auto: '#7a4fb0', default: '#9a6a12', assumed: '#a0447a', derived: '#5d6470', na: '#b4532a' };
+  const pfEsc = s => escapeHtml(String(s === null || s === undefined ? '—' : s));
+  const pfBadge = src => `<span style="display:inline-block;font-size:10px;line-height:1.3;padding:0 5px;border-radius:8px;border:1px solid ${PF_SRC_COLOR[src] || '#999'};color:${PF_SRC_COLOR[src] || '#999'};margin-left:4px;white-space:nowrap;">${PF_SRC_LABEL[src] || src}</span>`;
+  const pfVal = x => x ? `${pfEsc(Array.isArray(x.v) ? x.v.join('／') : x.v)}${pfBadge(x.src)}` : '—';
+  const PF_ROLE_TAG = { focus: '主視覺焦點', accent: '點綴', echo: '配色呼應', cut: '層次切割', silhouette: '輪廓支撐', base: '基礎', support: '輔助', hidden: '看不到' };
+  const pfById = id => wardrobe.find(w => w.id === id);
+  // 研究用代表案例：依屬性從你的衣櫃挑單品（程式裡不寫任何單品名稱）；穿法（收放、前襟、正反面）是研究假設的情境，不是實際穿著紀錄
+  const pfOwn = () => ownedItems().filter(it => it.outfitOk !== false && itemStatus(it) === 'available');
+  const pfPick = (pred, not) => { const it = pfOwn().find(w => !(not || []).includes(w.id) && pred(w)); return it ? it.id : null; };
+  const pfC0 = it => (it.colors || [])[0] || '';
+  const pfDark = it => { const ci = colorInfo(pfC0(it)); return !!ci && ci.l < 0.25 && !ci.hueful; };
+  const pfLight = it => { const ci = colorInfo(pfC0(it)); return !!ci && ci.l > 0.7; };
+  const pfNeutral = it => colorClassOf(pfC0(it)) === 'neutral';
+  const pfTop = it => slotOf(it) === 'top' && layersOf(it).includes('solo');
+  const pfPants = it => slotOf(it) === 'bottom' && !categoriesOf(it).includes('短褲');
+  const pfOuter = it => layersOf(it).includes('outer') && isFrontOpenable(it);
+  const pfShoe = v => it => slotOf(it) === 'shoes' && (!v || it.shoeVolume === v);
+  function pfCases(){
+    const C = [];
+    const add = (no, title, ids, lm, extra) => {
+      const miss = Object.values(ids).filter(v => !v).length;
+      const itemIds = Object.values(ids).filter(Boolean);
+      const layerMap = {}; Object.entries(lm || {}).forEach(([k, l]) => { if(ids[k]) layerMap[ids[k]] = l; });
+      const e = { id: 'v6case' + no + (extra && extra.tag || ''), date: '', itemIds, layerMap, temp: (extra && extra.temp) || 16, conditions: [], rating: 0, _case: `${no}. ${title}${extra && extra.sub ? '：' + extra.sub : ''}`, _miss: miss };
+      ['forms', 'fronts', 'sides'].forEach(k => { if(extra && extra[k]){ e[k] = {}; Object.entries(extra[k]).forEach(([r, v]) => { if(ids[r]) e[k][ids[r]] = v; }); } });
+      C.push(e);
+    };
+    const shoeM = pfPick(pfShoe('適中')), shoeL = pfPick(pfShoe('精簡')) || shoeM;
+    add(1, '寬鬆上衣＋寬鬆錐形褲', { base: pfPick(it => pfTop(it) && it.fit === '寬鬆' && it.outline === 'H型'), bottom: pfPick(it => pfPants(it) && it.fit === '寬鬆' && it.outline === '錐形'), shoes: shoeM }, { base: 'solo' }, { temp: 26 });
+    add(2, 'Oversized 上衣＋寬鬆直筒褲', { base: pfPick(it => pfTop(it) && it.fit === 'Oversized' && it.outline === 'H型' && it.proportion !== 'Boxy'), bottom: pfPick(it => pfPants(it) && it.fit === '寬鬆' && it.outline === '直筒'), shoes: shoeM }, { base: 'solo' }, { temp: 26 });
+    add(3, 'Boxy 短版上衣＋寬褲', { base: pfPick(it => pfTop(it) && it.proportion === 'Boxy' && it.garmentLen === '短版'), bottom: pfPick(it => pfPants(it) && FIT_VOL[it.fit] >= 2 && (hemWidth(it) || 0) >= 1.9), shoes: shoeL }, { base: 'solo' }, { temp: 26 });
+    const zb = pfPick(it => pfTop(it) && FIT_VOL[it.fit] >= 2 && pfNeutral(it) && it.presence === '低' && !(it.patterns || []).some(p => BOLD_PATTERNS.includes(p)));
+    add(4, '上下皆寬、零主角', { base: zb, bottom: pfPick(it => pfPants(it) && FIT_VOL[it.fit] >= 2 && it.outline === '直筒' && pfNeutral(it) && it.presence === '低'), shoes: pfPick(it => pfShoe()(it) && pfNeutral(it) && it.presence !== '高') }, { base: 'solo' }, { temp: 18 });
+    const bo = pfPick(it => pfOuter(it) && pfDark(it)), bb = pfPick(it => pfTop(it) && pfDark(it) && isLongSleeve(it)), bp = pfPick(it => pfPants(it) && pfDark(it) && FIT_VOL[it.fit] >= 2);
+    add(5, '同色系異材質（全黑）', { outer: bo, base: bb, bottom: bp, shoes: pfPick(it => pfShoe()(it) && pfDark(it)) || shoeM }, { outer: 'outer', base: 'solo' }, { temp: 18 });
+    add(6, '黑色上下身＋淺色高領內搭露層', { inner: pfPick(it => layersOf(it).includes('inner') && necklinesOf(it).includes('高領') && pfLight(it)), base: pfPick(it => pfTop(it) && pfDark(it) && isLongSleeve(it) && necklinesOf(it)[0] === '圓領'), bottom: bp, shoes: shoeL }, { inner: 'inner', base: 'solo' }, { temp: 16 });
+    const lw = pfPick(it => pfTop(it) && pfLight(it) && !isLongSleeve(it) && pfNeutral(it)), wp = pfPick(it => pfPants(it) && FIT_VOL[it.fit] >= 2 && it.outline === '直筒');
+    add(7, '外深內淺', { outer: bo, base: lw, bottom: wp, shoes: shoeM }, { outer: 'outer', base: 'solo' }, { temp: 18, fronts: { outer: 'O' }, sub: '深色外層敞開＋淺色上衣' });
+    add(7, '外淺內深', { outer: pfPick(it => pfOuter(it) && pfLight(it) || (pfOuter(it) && colorClassOf(pfC0(it)) === 'neutral' && !pfDark(it))), base: bb, bottom: bp, shoes: shoeL }, { outer: 'outer', base: 'solo' }, { temp: 18, fronts: { outer: 'O' }, sub: '淺色外層敞開＋深色上衣', tag: 'b' });
+    const ct = pfPick(it => pfTop(it) && isCinchable(it) && !isLongSleeve(it)), cbp = pfPick(it => pfPants(it) && FIT_VOL[it.fit] >= 2 && !isCinchable(it));
+    add(8, '同一件上衣下擺放開', { base: ct, bottom: cbp, shoes: shoeM }, { base: 'solo' }, { temp: 26, sub: '放開' });
+    add(8, '同一件上衣下擺收束', { base: ct, bottom: cbp, shoes: shoeM }, { base: 'solo' }, { temp: 26, forms: { base: 'C' }, sub: '收起來', tag: 'b' });
+    const fo = pfPick(it => pfOuter(it) && frontStatesOf(it).length === 4), fb = pfPick(it => pfTop(it) && !isLongSleeve(it), [lw]);
+    [['O', '敞開'], ['P', '上半部扣合'], ['L', '下半部扣合'], ['C', '完全閉合']].forEach(([f, lab], i) => add(9, '同一件外套四種前襟', { outer: fo, base: fb, bottom: wp, shoes: shoeM }, { outer: 'outer', base: 'solo' }, { temp: 20, fronts: { outer: f }, sub: lab, tag: 'f' + i }));
+    const hz = pfPick(it => isHalfFront(it) && layersOf(it).includes('mid')), shirt = pfPick(it => pfTop(it) && garmentTypesOf(it)[0] === '襯衫');
+    [['O', '拉開'], ['C', '拉上'], [null, '沒記錄']].forEach(([f, lab], i) => add(10, '半拉鍊上衣疊襯衫', { mid: hz, base: shirt, bottom: bp, shoes: shoeM }, { mid: 'mid', base: 'solo' }, Object.assign({ temp: 14, sub: lab, tag: 'h' + i }, f ? { fronts: { mid: f } } : {})));
+    const hero = pfPick(it => pfPants(it) && it.role === '主角單品' && it.presence === '高');
+    const heroIt = hero ? wardrobe.find(w => w.id === hero) : null;
+    add(11, '同一件主角褲在不同搭配', { base: bb, bottom: hero, shoes: pfPick(it => pfShoe()(it) && pfDark(it)) || shoeM }, { base: 'solo' }, { temp: 20, sub: '配深色素面上身' });
+    add(11, '同一件主角褲在不同搭配', { outer: pfPick(it => layersOf(it).includes('outer') && heroIt && !!sharedColor(it, heroIt)), base: bb, bottom: hero, shoes: shoeM }, { outer: 'outer', base: 'solo' }, { temp: 14, sub: '配同色外層', tag: 'b' });
+    add(11, '同一件主角褲在不同搭配', { base: pfPick(it => pfTop(it) && it.presence === '高' && heroSignal(it) && !isLongSleeve(it)), bottom: hero, shoes: pfPick(it => pfShoe()(it) && it.role === '主角單品' && it.presence === '高') }, { base: 'solo' }, { temp: 26, sub: '配花色或亮色上衣＋主角鞋', tag: 'c' });
+    const rev = pfPick(it => isReversible(it));
+    ['A', 'B'].forEach(sd => add(12, '雙面穿外套', { outer: rev, base: bb, bottom: wp, shoes: shoeM }, { outer: 'outer', base: 'solo' }, { temp: 14, sides: { outer: sd }, sub: sd === 'A' ? '正面' : '反面', tag: sd }));
+    add(13, '多層穿著、內層完全看不到', { inner: pfPick(it => categoriesOf(it).includes('內著') && garmentTypesOf(it)[0] === '背心'), base: pfPick(it => pfTop(it) && isLongSleeve(it) && FIT_VOL[it.fit] >= 2 && !isFrontOpenable(it)), outer: pfPick(it => pfOuter(it) && FIT_VOL[it.fit] >= 3), bottom: wp, shoes: shoeM }, { inner: 'inner', base: 'solo', outer: 'outer' }, { temp: 8, fronts: { outer: 'C' } });
+    add(14, '寬鬆西裝褲＋機能上衣', { base: pfPick(it => pfTop(it) && garmentTypesOf(it).includes('機能衫') && isLongSleeve(it) && FIT_VOL[it.fit] >= 2), bottom: pfPick(it => it.bottomType === '西裝褲'), shoes: shoeM }, { base: 'solo' }, { temp: 20 });
+    return C;
+  }
+  function pfPartsOf(e){ return logToParts(e); }
+  function pfScoreOf(e, parts){
+    if(!parts.base || !parts.bottom || !parts.shoes || typeof e.temp !== 'number') return null;
+    const state = { ...defaultOutfitState(), temp: e.temp, tempHigh: typeof e.tempHigh === 'number' ? e.tempHigh : e.temp, flags: (e.conditions || []).map(c => WEAR_FLAG_MAP[c]).filter(Boolean), styles: [] };
+    try{ return scoreOutfit(parts, makeOutfitCtx(state)); }catch(err){ return null; }
+  }
+  function pfProfileOfEntry(e){
+    const parts = pfPartsOf(e);
+    if(!parts.base && !parts.bottom) return { na: '這筆紀錄沒有上身也沒有下身，無法建立剖面' };
+    const s = pfScoreOf(e, parts);
+    const p = outfitProfile(parts, s, { mode: e._case ? 'sim' : 'log', entry: e });
+    return { parts, s, p, partial: !parts.base || !parts.bottom || !parts.shoes ? '缺少上身、下身或鞋，剖面只描述已有的部分' : '' };
+  }
+  function pfCard(e){
+    const r = pfProfileOfEntry(e);
+    const head = e._case ? `<b>${pfEsc(e._case)}</b> <span style="opacity:.55;font-size:11px;">研究情境（真實單品＋假設穿法）${e._miss ? `・缺 ${e._miss} 件找不到` : ''}</span>` : `<b>${pfEsc(e.date)}</b> ${'★'.repeat(e.rating || 0)} <span style="opacity:.6;font-size:12px;">${pfEsc(e.temp)}°C${e.note ? '・' + pfEsc(e.note).slice(0, 40) : ''}</span>`;
+    if(r.na) return `<div class="pfCard" style="background:#fff;border-radius:10px;padding:10px;margin:10px 0;">${head}<p style="color:var(--rust);font-size:12px;">${pfEsc(r.na)}</p></div>`;
+    const { parts, s, p } = r;
+    const fig = (() => { try{ return wearFigureSvg(e, 80, 144); }catch(err){ return ''; } })();
+    const rows = ['outer', 'mid', 'base', 'inner', 'bottom', 'shoes', 'socks', 'hat', 'bag'].filter(r => p.A[r]).map(role => {
+      const a = p.A[role], b = p.B[role];
+      const st = [b.form ? `${b.form.v === 'C' ? '收起來' : '放開'}${pfBadge(b.form.src)}` : '', b.front ? `${b.front.v ? (b.frontKind === 'half' ? HALF_FRONT_LABEL[b.front.v] : FRONT_LABEL[b.front.v]) : '沒記錄'}${pfBadge(b.front.src)}` : '', b.side ? `${b.side.v === 'B' ? '反面' : '正面'}${pfBadge(b.side.src)}` : '', b.visible ? `${PF_VIS_LABEL[b.visible.v] || b.visible.v}${pfBadge('derived')}` : ''].filter(Boolean).join('・');
+      const cr = p.roles[role];
+      const crTxt = cr ? cr.roles.map(x => PF_ROLE_TAG[x]).join('、') : '';
+      const old = cr ? `${cr.isHero ? '既有判斷＝主角潛力' : ''}${cr.heroSignal ? '（有設計訊號）' : ''}` : '';
+      return `<tr><td style="white-space:nowrap;opacity:.6;">${PF_ROLE_LABEL[role] || role}</td><td>${pfEsc(a.name)}<div style="font-size:10.5px;opacity:.75;">${pfEsc(a.fit.v)}・${pfEsc(a.outline.v)}${a.proportion.v && a.proportion.v !== '標準' ? '・' + pfEsc(a.proportion.v) : ''}${a.garmentLen.v && a.garmentLen.v !== '一般' ? '・' + pfEsc(a.garmentLen.v) : ''}${a.hemClass ? '・' + pfVal(a.hemClass) : ''}｜存在感 ${pfEsc(a.presence.v)}・定位 ${pfEsc(a.placement.v)}</div><div style="font-size:10.5px;">${st}</div><div style="font-size:10.5px;color:#1d4f91;">這套的作用：${pfEsc(crTxt)} <span style="opacity:.6;color:#555;">${pfEsc(old)}</span></div></td></tr>`;
+    }).join('');
+    const sec = (t, body) => `<div style="margin-top:6px;"><div class="fsec-title">${t}</div><div style="font-size:12px;line-height:1.6;">${body}</div></div>`;
+    const vol = `量感關係 ${pfVal(p.volume.relation)}（上 ${pfEsc(p.volume.upper.v)}／下 ${pfEsc(p.volume.lower.v)}${p.volume.bothWide ? '・上下都寬' : ''}${p.volume.heavier === 'upper' ? '・上身較重' : p.volume.heavier === 'lower' ? '・下身較重' : ''}）<br>整套輪廓 ${pfVal(p.silhouette)}${p.silhouette.from ? `<span style="opacity:.6;">（${pfEsc(p.silhouette.from)}）</span>` : ''}<br>褲管線條 ${pfVal(p.line.type)}・褲口寬度 ${pfVal(p.line.hemAbs)}${p.line.cinchedBottom ? '・褲口收起來' : ''}<br>腰線／切割 ${pfVal(p.waist)}${p.waist.from ? `<span style="opacity:.6;">（${pfEsc(p.waist.from)}）</span>` : ''}${p.structure.length ? '<br>結構 ' + p.structure.map(x => pfEsc(x.text)).join('、') : ''}${Object.values(p.garmentShape).filter(x => x.changed).map(x => '<br>形態變化 ' + pfEsc(x.changed)).join('')}`;
+    const lay = `實際穿著 ${p.layers.worn} 件・上身 ${p.layers.upperWorn} 層（不含內搭 ${p.layers.upperWornExInner}）・看得到 ${p.layers.upperVisible} 層${p.layers.innerWorn ? `・內搭${p.layers.innerExposed ? '有外露' : '有穿但沒外露'}` : ''}${p.layers.reveals.length ? '<br>露層 ' + p.layers.reveals.map(x => `${x.label}（${PF_ROLE_LABEL[x.u]}→${PF_ROLE_LABEL[x.o]}${x.contrast ? '・' + x.contrast + '有差' : ''}${x.ok ? '' : '・不成立'}）`).join('、') : ''}`;
+    const col = `${p.color.tags.map(pfEsc).join('、') || '—'}・${pfEsc(p.color.lightness)}${p.color.inOut ? '・' + pfEsc(p.color.inOut.text) : ''}${p.color.echo.length ? '<br>上下呼應 ' + p.color.echo.map(x => `${pfEsc(x.c)}（${PF_ROLE_LABEL[x.from]}→${PF_ROLE_LABEL[x.to]}${x.exact ? '' : '・同色相'}）`).join('、') : ''}${p.color.accents.length ? '<br>亮色 ' + p.color.accents.map(x => `${pfEsc(x.c)}（${PF_ROLE_LABEL[x.r]}）`).join('、') : ''}${p.color.revealCut ? '<br>' + pfEsc(p.color.revealCut) : ''}${p.color.hiddenColors.length ? '<br><span style="opacity:.6;">看不到、不計入：' + p.color.hiddenColors.map(x => `${pfEsc(x.c)}（${PF_ROLE_LABEL[x.r]}）`).join('、') + '</span>' : ''}<br><span style="opacity:.55;font-size:10.5px;">${pfEsc(p.color.areaNote)}${p.color.engineHarmony ? `・引擎配色檢查：${pfEsc(p.color.engineHarmony)}` : ''}</span>`;
+    const mat = `${p.material.visibleAxes.length ? '看得到的質感差異：' + p.material.visibleAxes.map(pfEsc).join('、') : '看得到的質感差異：推不出明顯差異'}・材質種類 ${p.material.labelKinds}${p.material.sameColorDiffMaterial.length ? '<br>同色異材質 ' + p.material.sameColorDiffMaterial.map(x => `${pfEsc((pfById(x.a) || {}).name || '').slice(0, 14)}／${pfEsc((pfById(x.b) || {}).name || '').slice(0, 14)}（${x.axes.join('、')}）`).join('；') : ''}${p.material.note ? '<br><span style="opacity:.6;">' + pfEsc(p.material.note) + '</span>' : ''}`;
+    const foc = `${pfEsc(p.focus.mode)}${p.focus.foci.length ? '：' + p.focus.foci.map(r => PF_ROLE_LABEL[r]).join('、') : ''}${p.focus.uncertain ? '（不確定）' : ''}<br><span style="opacity:.7;">既有主角判斷（評分用）：${p.focus.engineLead.length ? p.focus.engineLead.map(r => PF_ROLE_LABEL[r]).join('、') : '無'}${p.focus.diff.onlyEngine.length || p.focus.diff.onlyContext.length ? `・差異：${p.focus.diff.onlyEngine.length ? '只有既有判斷 ' + p.focus.diff.onlyEngine.map(r => PF_ROLE_LABEL[r]).join('、') : ''}${p.focus.diff.onlyContext.length ? ' 只有情境判斷 ' + p.focus.diff.onlyContext.map(r => PF_ROLE_LABEL[r]).join('、') : ''}` : ''}</span>`;
+    const sty = `${pfEsc(p.style.main)}${p.style.second ? '＋' + pfEsc(p.style.second) : ''}${p.style.mixed ? '・混入 ' + p.style.mixIn.map(x => `${pfEsc(x.st)}（${PF_ROLE_LABEL[x.r]}）`).join('、') : ''}`;
+    const warn = [...p.notes, ...p.inconsist].map(t => `<div style="font-size:11px;color:var(--rust);">・${pfEsc(t)}</div>`).join('');
+    return `<div class="pfCard" style="background:#fff;border-radius:10px;padding:10px;margin:10px 0;">
+      <div>${head}${s ? `<span style="float:right;font-size:11px;opacity:.6;">引擎分 ${Math.round(s.total * 10) / 10}</span>` : ''}</div>
+      ${r.partial ? `<p style="font-size:11px;color:var(--rust);">${pfEsc(r.partial)}</p>` : ''}
+      <div style="display:flex;gap:8px;align-items:flex-start;margin-top:6px;"><div style="flex-shrink:0;width:80px;">${fig}</div><table style="font-size:12px;border-collapse:collapse;"><tbody>${rows}</tbody></table></div>
+      ${sec('量感與輪廓', vol)}${sec('層次與可見區域', lay)}${sec('配色', col)}${sec('材質', mat)}${sec('焦點與造型角色', foc)}${sec('風格', sty)}
+      ${warn ? `<div style="margin-top:6px;">${warn}</div>` : ''}
+      <div style="font-size:10px;opacity:.45;margin-top:4px;">剖面版本 ${p.v}・計算 ${p.ms.toFixed(1)} ms・分類鍵（研究）${pfEsc(profileKeyOf(p, 3))}</div>
+    </div>`;
+  }
+  function v6ProfileOpen(){
+    let box = document.getElementById('v6ProfileBox');
+    if(!box){ box = document.createElement('div'); box.id = 'v6ProfileBox'; document.body.appendChild(box); }
+    box.setAttribute('style', 'position:fixed;inset:0;z-index:90;overflow:auto;background:var(--paper);color:var(--ink);padding:12px 12px 40px;-webkit-overflow-scrolling:touch;');
+    const logs = wearLog.slice().sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+    const legend = Object.keys(PF_SRC_LABEL).map(pfBadge).join(' ');
+    box.innerHTML = `<div style="max-width:720px;margin:0 auto;">
+      <div style="display:flex;justify-content:space-between;align-items:center;"><b style="font-size:16px;">造型剖面研究頁（v6.0-alpha.1）</b><button id="v6ProfileClose" type="button" class="btn-press" style="padding:8px 14px;border-radius:8px;background:var(--ink);color:var(--paper);">關閉</button></div>
+      <p style="font-size:12px;opacity:.75;line-height:1.6;margin-top:6px;">只描述系統怎麼理解每一套穿搭，不評分、不改推薦，也不會改你的紀錄。來源標示：${legend}。面積與可見程度都是估算。</p>
+      <div style="display:flex;gap:6px;margin-top:8px;"><button type="button" data-v6tab="logs" class="v6tab btn-press" style="padding:6px 10px;border-radius:14px;border:1px solid var(--ink);font-size:12px;">我的穿搭紀錄（${logs.length}）</button><button type="button" data-v6tab="cases" class="v6tab btn-press" style="padding:6px 10px;border-radius:14px;border:1px solid var(--ink);font-size:12px;">代表案例</button></div>
+      <div id="v6ProfileList"></div></div>`;
+    const list = box.querySelector('#v6ProfileList');
+    const show = tab => {
+      box.querySelectorAll('.v6tab').forEach(b => { b.style.background = b.dataset.v6tab === tab ? 'var(--ink)' : ''; b.style.color = b.dataset.v6tab === tab ? 'var(--paper)' : ''; });
+      const src = tab === 'cases' ? pfCases() : logs;
+      list.innerHTML = src.map(e => { try{ return pfCard(e); }catch(err){ return `<div class="pfCard" style="background:#fff;border-radius:10px;padding:10px;margin:10px 0;color:var(--rust);font-size:12px;">${pfEsc(e._case || e.date)}：剖面建立失敗（${pfEsc(err && err.message)}）</div>`; } }).join('');
+    };
+    box.querySelectorAll('.v6tab').forEach(b => b.addEventListener('click', () => show(b.dataset.v6tab)));
+    box.querySelector('#v6ProfileClose').addEventListener('click', () => { box.remove(); if(location.hash === '#v6profile') history.replaceState(null, '', location.pathname + location.search); });
+    show('logs');
+  }
+  if(location.hash === '#v6profile') v6ProfileOpen();
+  window.addEventListener('hashchange', () => { if(location.hash === '#v6profile') v6ProfileOpen(); });
+  // ==================== v6.0-alpha.1 研究頁結束 ====================
 </script>
 
 </body>
