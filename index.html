@@ -13793,6 +13793,26 @@
 
   // 依分數排序，但同一件單品最多出現 cap 次，避免候選全被同幾件佔滿
   // v5.13 A-3：exempt＝不計次數的單品（使用者鎖定的）；總數上限 n 不變
+  // ---- v6.0-alpha.2.5 R1：實際輪廓預排保底（研究開關）----
+  // 預排依分數取前 N（300）名時，每種「實際穿著輪廓」（褲子原始輪廓；可收口褲收起來另算一類）至少要有 k 套：
+  // 不足的輪廓，從截斷後的合法候選依原排序補位；補位時從「超過 k 套的輪廓」的最後一名往前替換；總容量不變。
+  // 不放寬任何資格，補進來的候選仍要完成完整配置與 A15；k 是候選輪廓保底參數，不是實際推薦頻率的保證。
+  const V6_R1_CFG = { on: true, k: 12 };
+  function v6R1Outline(c){ const b = c.parts.bottom; if(!b) return '無'; return b._cinch ? cinchedOutline(b) + '(收)' : (b.outline || '未填'); }
+  function v6R1Pick(all, N){
+    const k = V6_R1_CFG.k, pick = all.slice(0, N), cnt = {};
+    pick.forEach(c => { const o = v6R1Outline(c); cnt[o] = (cnt[o] || 0) + 1; });
+    const add = [];
+    all.slice(N).forEach(c => { const o = v6R1Outline(c); if((cnt[o] || 0) < k){ cnt[o] = (cnt[o] || 0) + 1; add.push(c); } });
+    if(!add.length) return pick;
+    const out = pick.slice(); let i = out.length - 1;
+    for(const c of add){
+      while(i >= 0 && (cnt[v6R1Outline(out[i])] || 0) <= k) i--;
+      if(i < 0) break;
+      cnt[v6R1Outline(out[i])]--; out[i] = c; c._rIn = 'R1'; i--;
+    }
+    return out.sort((a, b) => b.total - a.total);
+  }
   // ---- v6.0-alpha.2.4 L4：每件褲子保底（研究開關）----
   // 配對、層次兩段容量截斷後，若某件符合資格的褲子留下的組數不足 pair／layer 組，就從截斷前的合法清單依分數補回到該數量；
   // 不足時不強迫補滿；不刪原本留下的；不放寬天氣、疊穿、冷卻、鎖定等任何資格；完整評分與抽選不變。
@@ -14624,7 +14644,7 @@
     const nWant = maxResults || 9;
     finalCands.forEach((c, i) => { c._fr = i; });   // v5.11 原型：預排序名次
     ctx.nFinalCands = finalCands.length;
-    const picked = (CAND_CFG.preAll || (opts && opts.job)) ? finalCands.slice(0, (opts && opts.preTop) || CAND_CFG.preTop || finalCands.length) : pickBatches(finalCands, CAND_CFG.preselect || nWant * 2, lockedIds, c => c.total);
+    const picked = (CAND_CFG.preAll || (opts && opts.job)) ? (V6_R1_CFG.on ? v6R1Pick(finalCands, (opts && opts.preTop) || CAND_CFG.preTop || finalCands.length) : finalCands.slice(0, (opts && opts.preTop) || CAND_CFG.preTop || finalCands.length)) : pickBatches(finalCands, CAND_CFG.preselect || nWant * 2, lockedIds, c => c.total);
     ctx.nBuilt = picked.length;
 
     // ---- Step 6：配件（適量）＋輸出 ----
@@ -15537,7 +15557,7 @@
   let compatStyle = null;
   const outfitSecOpen = new Set();   // 搭配設定裡展開中的區塊（重畫時保留）
   // 版本標記：確認手機上開的是不是最新版（每次改版更新）
-  const APP_VERSION = '2026-12-17 v6.0-alpha.2.4（意圖補充＋骨架去重＋褲子保底）';
+  const APP_VERSION = '2026-12-18 v6.0-alpha.2.5（意圖補充＋骨架去重＋褲子保底＋輪廓保底）';
   const ACCENT_MODE_INFO = {
     free: { label: '自由搭配', desc: '不限制次數，配色檢查通過就可以用（預設）' },
     none: { label: '不使用亮色點綴', desc: '內搭、襪子、帽子、包包只用黑白灰或呼應這套已有的顏色' },
@@ -18267,6 +18287,7 @@
   // ==================== v6.0-alpha.2 研究頁：意圖補充 A／B（只讀；不寫任何資料） ====================
   try{ if(sessionStorage.getItem('v6IntentOff') === '1') V6_INTENT_CFG.on = false; }catch(e){}
   try{ if(sessionStorage.getItem('v6FloorOff') === '1') V6_FLOOR_CFG.on = false; }catch(e){}
+  try{ if(sessionStorage.getItem('v6R1Off') === '1') V6_R1_CFG.on = false; }catch(e){}
   let v6IntentLast = null;   // 研究頁自己跑的比較結果（只在記憶體）
   function v6IntentCompare(){
     const st = JSON.parse(JSON.stringify(outfitState));
@@ -18289,7 +18310,9 @@
       <span style="opacity:.7;">開關只存在這個分頁（重新開網頁會回到預設的開啟），不會改你的資料。關閉＝和 v5.24.2 完全一樣。</span><br>
       ${btn('v6IntentToggle', flag ? '改成不使用（A：既有流程）' : '改成使用（B：既有流程＋意圖補充）')}${btn('v6IntentRun', '用目前的搭配條件比較 A／B')}<br>
       <b>褲子保底（alpha.2.4 研究開關）</b>：目前 <b>${V6_FLOOR_CFG.on ? '有' : '沒有'}</b>使用（每件褲子在配對階段至少留 3 組、層次階段至少留 4 組；關閉＝alpha.2.3）。<br>
-      ${btn('v6FloorToggle', V6_FLOOR_CFG.on ? '改成不使用褲子保底' : '改成使用褲子保底')}
+      ${btn('v6FloorToggle', V6_FLOOR_CFG.on ? '改成不使用褲子保底' : '改成使用褲子保底')}<br>
+      <b>實際輪廓預排保底（alpha.2.5 研究開關）</b>：目前 <b>${V6_R1_CFG.on ? '有' : '沒有'}</b>使用（B：L4＋R1；預排前 300 名中，每種實際輪廓至少 ${V6_R1_CFG.k} 套候選；關閉＝A：L4，等同 alpha.2.4）。這是候選保底，不是推薦頻率保證。<br>
+      ${btn('v6R1Toggle', V6_R1_CFG.on ? '改成 A：只用 L4（關閉輪廓保底）' : '改成 B：L4＋R1（開啟輪廓保底）')}
       ${v6IntentLast && v6IntentLast.err ? `<div style="color:var(--rust);">${pfEsc(v6IntentLast.err)}</div>` : ''}
       ${!ex ? '<div style="opacity:.7;">還沒有結果：先在「幫我搭」按一次（開關要開著），或按上面的比較按鈕。</div>' : ''}</div>`;
     if(!ex) return h;
@@ -18317,6 +18340,7 @@
     return h;
   }
   function v6IntentBind(box, rerender){
+    const tr = box.querySelector('#v6R1Toggle'); if(tr) tr.addEventListener('click', () => { V6_R1_CFG.on = !V6_R1_CFG.on; try{ sessionStorage.setItem('v6R1Off', V6_R1_CFG.on ? '0' : '1'); }catch(e){} exploreState = null; rerender(); });
     const tf = box.querySelector('#v6FloorToggle'); if(tf) tf.addEventListener('click', () => { V6_FLOOR_CFG.on = !V6_FLOOR_CFG.on; try{ sessionStorage.setItem('v6FloorOff', V6_FLOOR_CFG.on ? '0' : '1'); }catch(e){} exploreState = null; rerender(); });
     const t = box.querySelector('#v6IntentToggle'); if(t) t.addEventListener('click', () => { V6_INTENT_CFG.on = !V6_INTENT_CFG.on; try{ sessionStorage.setItem('v6IntentOff', V6_INTENT_CFG.on ? '0' : '1'); }catch(e){} exploreState = null; rerender(); });
     const r = box.querySelector('#v6IntentRun'); if(r) r.addEventListener('click', () => { r.textContent = '計算中…（約數秒）'; r.disabled = true; setTimeout(() => { try{ v6IntentLast = v6IntentCompare(); }catch(err){ v6IntentLast = { err: '比較失敗：' + ((err && err.message) || err) }; } rerender(); }, 30); });
