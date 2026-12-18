@@ -15795,7 +15795,9 @@
         <button id="dtOpen" type="button" class="btn-press w-full py-2.5 rounded-lg text-xs font-display mb-2" style="min-height:44px; background:rgba(244,239,227,0.08); color:var(--paper); border:1px solid rgba(244,239,227,0.18);">查看並整理重複標籤（${dtp.items.length} 件）</button>
       </div></details>
       </div>` : '')(dupTagPlan())}
+      <button id="v6ProfileGo" type="button" class="btn-press w-full py-2.5 rounded-lg text-xs font-display mt-3" style="min-height:44px; background:rgba(244,239,227,0.08); color:var(--paper); border:1px solid rgba(244,239,227,0.18);">🧪 開啟 v6 造型剖面研究頁（預覽版）</button>
       <p class="text-[10px] mt-3 text-right" style="color:rgba(244,239,227,0.35);">版本 ${APP_VERSION}</p>`;
+    const v6Go = wrap.querySelector('#v6ProfileGo'); if(v6Go) v6Go.addEventListener('click', () => { if(location.hash === '#v6profile') v6ProfileOpen(); else location.hash = '#v6profile'; });
     const dtOpen = wrap.querySelector('#dtOpen');
     if(dtOpen) dtOpen.addEventListener('click', openDupTagCleaner);
     // 外層「搭配設定」摘要：有可整理的重複標籤時補上「資料維護」，方便找到
