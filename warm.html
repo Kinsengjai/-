@@ -18441,6 +18441,138 @@
   }
   if(location.hash === '#v6warm') v6WarmOpen();
   window.addEventListener('hashchange', () => { if(location.hash === '#v6warm') v6WarmOpen(); });
+  // ==================== v6.0-alpha.3.2 個人保暖校準測試頁（網址加 #v6warm2 才開，沒有正式入口） ====================
+  // 用固定的單品組合（單品 id，不含名稱）在 8／12／15°C 建立約 24 套，請使用者依個人體感預估冷熱。
+  // 只做研究：不經過推薦流程、不套用天氣門檻（門檻本身是要校準的對象），只檢查疊穿不是「不建議」。
+  // 系統的保暖計算只寫進匯出的 JSON，畫面上不顯示，避免影響判斷。
+  // 評價只存在獨立的 localStorage 鍵（v6Warm2Calib），標示為「個人體感預估」，不寫入穿搭紀錄、tempFeel、收藏、推薦回饋或任何正式資料。
+  const V6X_KEY = 'v6WarmCalib2';
+  const V6X_SHOE = 'xb7d0u';   // 同一雙鞋，避免鞋款變成變因（鞋不參與上身保暖計算）
+  // 每套：組 set、變因 v、溫度 t、天氣旗標 f、角色→單品 id 尾碼、前襟 fr（id 尾碼→O/P/L/C）
+  const V6X_CASES = [
+    { set: '高保暖外套A', v: '8°C 防風保暖夾克完全閉合＋薄T', t: 8, p: { base: 'rx0qr', outer: 'gm32x', bottom: 'vtv2wg' }, fr: { gm32x: 'C' } },
+    { set: '高保暖外套B', v: '8°C 防風保暖夾克完全閉合＋薄長袖', t: 8, p: { base: 'cyaprj', outer: 'gm32x', bottom: 'vtv2wg' }, fr: { gm32x: 'C' } },
+    { set: '高保暖外套C', v: '12°C 防風保暖夾克完全閉合＋薄T', t: 12, p: { base: 'rx0qr', outer: 'gm32x', bottom: 'padoyi' }, fr: { gm32x: 'C' } },
+    { set: '保暖度4外套A', v: '8°C 抓絨開襟衫完全扣合＋薄T（保暖度 4 對照）', t: 8, p: { base: 'rx0qr', outer: 'y4lak', bottom: 'vtv2wg' }, fr: { y4lak: 'C' } },
+    { set: '保暖度4外套B', v: '8°C 雙面穿搖粒絨拉上＋重磅短袖T（資格邊界）', t: 8, p: { base: 'x9bzrc', outer: 'kxi8y', bottom: 'vtv2wg' }, fr: { kxi8y: 'C' } },
+    { set: 'M65風大', v: '8°C 風大 M65 外殼＋內膽 上半部扣合', t: 8, f: ['風大'], p: { base: 'k2c1x', mid: '26kp56', outer: 'xex7qv', bottom: 'vtv2wg' }, fr: { xex7qv: 'P', '26kp56': 'P' } },
+    { set: 'M65風大', v: '8°C 風大 M65 外殼＋內膽 下半部扣合', t: 8, f: ['風大'], p: { base: 'k2c1x', mid: '26kp56', outer: 'xex7qv', bottom: 'vtv2wg' }, fr: { xex7qv: 'L', '26kp56': 'L' } },
+    { set: 'M65風大', v: '8°C 風大 M65 外殼＋內膽 完全閉合', t: 8, f: ['風大'], p: { base: 'k2c1x', mid: '26kp56', outer: 'xex7qv', bottom: 'vtv2wg' }, fr: { xex7qv: 'C', '26kp56': 'C' } },
+    { set: '中溫', v: '14°C M65 外殼上半部扣合＋長袖 Polo', t: 14, p: { base: 'o9cf81', outer: 'xex7qv', bottom: 'padoyi' }, fr: { xex7qv: 'P' } },
+    { set: '中溫B', v: '15°C 抓絨開襟衫敞開＋薄長袖', t: 15, p: { base: 'cyaprj', outer: 'y4lak', bottom: 'padoyi' }, fr: { y4lak: 'O' } },
+    { set: '多層薄衣', v: '10°C 長袖＋薄背心＋可收納外套（扣上後新模型才判可以）', t: 10, p: { base: 'gidqg', mid: 'a5lv2x', outer: 'px76tf', bottom: 'vtv2wg' }, fr: { a5lv2x: 'C', px76tf: 'L' } },
+    { set: '背心邊界', v: '8°C 鋪棉背心拉上＋長袖 Polo（資格邊界）', t: 8, p: { base: 'o9cf81', outer: 'huef4e', bottom: 'vtv2wg' }, fr: { huef4e: 'C' } },
+  ];
+  const V6X_GO = { yes: '可以', adjust: '調整穿法後可以', no: '不會', unsure: '不確定' };
+  const V6X_RATE = { A: '明顯太冷', B: '有點冷', C: '可以接受', D: '有點熱', E: '明顯太熱', S: '無法判斷' };
+  const v6xLoad = () => { try{ const d = JSON.parse(localStorage.getItem(V6X_KEY) || 'null'); return d && Array.isArray(d.sets) ? d : { v: 1, sets: [] }; }catch(e){ return { v: 1, sets: [] }; } };
+  const v6xSave = d => { try{ localStorage.setItem(V6X_KEY, JSON.stringify(d)); return true; }catch(e){ return false; } };
+  const v6xFind = tail => wardrobe.find(w => w.id.endsWith(tail)) || null;
+  const v6xR = n => Math.round(n * 100) / 100;
+  // 把一套組出來，並算出系統目前的判斷（只放進匯出資料）
+  function v6xMake(c){
+    const parts = {}, miss = [];
+    for(const [r, tail] of Object.entries(c.p)){ let it = v6xFind(tail); if(!it){ miss.push(r); continue; } if(c.fr && c.fr[tail]) it = itemFront(it, c.fr[tail]); parts[r] = it; }
+    const shoe = v6xFind(V6X_SHOE); if(shoe) parts.shoes = shoe;
+    if(miss.length) return { miss };
+    const w = makeWeather({ temp: c.t, flags: c.f || [] });
+    const wl = wearLogicCheck(parts); if(wl.status === 'no') return { miss: ['疊穿不建議'] };
+    const fit = weatherFit(parts, w, true);
+    const sys = { upper: v6xR(fit.upper), target: v6xR(fit.target), diff: v6xR(fit.upper - fit.target), bottom: parts.bottom ? itemWarmth(parts.bottom) : null, bottomTarget: bottomTargetWarmth(w.avg),
+      block1: weatherBlock(parts, w, 1), block16: weatherBlock(parts, w, 1.6), wxScore: v6xR(fit.score), warn: fit.warn, good: fit.good, wear: wl.status,
+      layers: Object.fromEntries(['inner', 'base', 'mid', 'outer', 'bottom'].filter(r => parts[r]).map(r => [r, itemWarmth(parts[r])])) };
+    const RL = { outer: '外層', mid: '中層', base: '上衣', inner: '內搭', bottom: '下身', shoes: '鞋' };
+    const lines = ['outer', 'mid', 'base', 'inner', 'bottom', 'shoes'].filter(r => parts[r]).map(r => { const it = parts[r]; const form = [];
+      if(it._front && hasFrontState(it)) form.push((isHalfFront(it) ? '半拉鍊' : '前襟') + frontLabelOf(it, it._front));
+      else if((r === 'outer' || r === 'mid') && isFrontOpenable(it)) form.push('前襟' + frontLabelOf(it, 'O'));
+      if(r === 'mid' && parts.outer && isDetachableSet(it, parts.outer)) form.push('內膽裝在外殼裡');
+      return { role: RL[r], name: it.name, colors: (it.colors || []).join('、'), form: form.join('・') }; });
+    const real = ['inner', 'base', 'mid', 'outer', 'bottom', 'shoes'].filter(r => parts[r]);
+    const lm = {}; real.forEach(r => { if(r === 'outer' || r === 'mid') lm[parts[r].id] = r; else if(r === 'base') lm[parts[r].id] = 'solo'; else if(r === 'inner') lm[parts[r].id] = 'inner'; });
+    const fr = {}; real.forEach(r => { const it = parts[r]; if(hasFrontState(it) && (it._front || r === 'outer' || r === 'mid')) fr[it.id] = it._front || 'O'; });
+    const entry = { itemIds: real.map(r => parts[r].id), layerMap: lm }; if(Object.keys(fr).length) entry.fronts = fr;
+    return { lines, entry, sys, ids: Object.fromEntries(real.map(r => [r, parts[r].id])) };
+  }
+  function v6xShuffle(items){
+    for(let t = 0; t < 300; t++){
+      const a = items.slice(); for(let i = a.length - 1; i > 0; i--){ const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; }
+      if(a.every((x, i) => i === 0 || x.set !== a[i - 1].set)) return a;
+    }
+    return items;
+  }
+  function v6xBuild(){
+    const got = [], missing = [];
+    V6X_CASES.forEach((c, k) => { const m = v6xMake(c); if(m.miss){ missing.push({ case: k, set: c.set, v: c.v, miss: m.miss }); return; }
+      got.push({ k, set: c.set, v: c.v, temp: c.t, flags: c.f || [], lines: m.lines, entry: m.entry, sys: m.sys, ids: m.ids }); });
+    return { items: v6xShuffle(got).map((x, i) => Object.assign({ n: i + 1 }, x)), missing };
+  }
+  function v6Warm2Open(){
+    let box = document.getElementById('v6Warm2Box');
+    if(!box){ box = document.createElement('div'); box.id = 'v6Warm2Box'; document.body.appendChild(box); }
+    box.setAttribute('style', 'position:fixed;inset:0;z-index:92;overflow:auto;background:var(--paper);color:var(--ink);padding:12px 12px 60px;-webkit-overflow-scrolling:touch;');
+    let data = v6xLoad(); let cur = data.sets.length ? data.sets[data.sets.length - 1].id : null;
+    const btn = (attrs, text, extra) => `<button type="button" class="btn-press" ${attrs} style="padding:8px 12px;border-radius:8px;border:1px solid var(--ink);font-size:13px;${extra || ''}">${text}</button>`;
+    const render = () => {
+      data = v6xLoad(); const set = data.sets.find(s => s.id === cur);
+      const done = set ? set.items.filter(it => set.ratings[it.n] && set.ratings[it.n].r).length : 0; const all = set && done === set.items.length;
+      box.innerHTML = `<div style="max-width:720px;margin:0 auto;">
+        <div style="display:flex;justify-content:space-between;align-items:center;"><b style="font-size:16px;">補充保暖確認（v6.0-alpha.3.3 研究）</b>${btn('id="v6xClose"', '關閉')}</div>
+        <p style="font-size:12px;opacity:.75;line-height:1.6;margin-top:6px;">12 套，和上次的 24 套分開保存，不會覆蓋上次結果。請想像在林口、外出期間是標示的氣溫（例如早上出門或晚上下班），依你的體感預估選一個。這是「個人體感預估」，和實際穿過的回報分開保存，不會寫進穿搭紀錄、收藏、推薦回饋或任何正式資料。系統的保暖判斷不會顯示。</p>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-top:8px;">${btn('id="v6xNew"', set ? '重新產生一輪' : '產生保暖測試', 'background:var(--ink);color:var(--paper);')}</div>
+        <div id="v6xStatus" style="font-size:12px;margin-top:6px;color:var(--rust);"></div>
+        ${set ? `<div style="font-size:13px;margin:10px 0 4px;">這一輪：${set.items.length} 套・已評 ${done} 套${set.missing && set.missing.length ? `・${set.missing.length} 套因衣櫃找不到單品而略過` : ''}</div>
+          <div>${set.items.map(it => v6xCard(set, it)).join('')}</div>
+          <div style="background:#fff;border-radius:10px;padding:10px;margin-top:12px;font-size:12px;">${all ? '全部評完了，請下載或複製結果給我。' : `還有 ${set.items.length - done} 套沒評。`}
+            <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px;">${btn('id="v6xExport"', '下載結果（JSON）')}${btn('id="v6xCopy"', '複製結果')}${btn('id="v6xDel"', '刪除這一輪', 'color:var(--rust);border-color:var(--rust);')}</div>
+            <textarea id="v6xOut" readonly style="display:none;width:100%;height:120px;margin-top:6px;font-size:11px;"></textarea></div>` : '<p style="font-size:13px;margin-top:16px;">還沒有資料。按「產生保暖測試」。</p>'}
+      </div>`;
+      bind(set);
+    };
+    const status = t => { const el = box.querySelector('#v6xStatus'); if(el) el.textContent = t; };
+    const bind = set => {
+      box.querySelector('#v6xClose').onclick = () => { box.remove(); if(location.hash === '#v6warm2') history.replaceState(null, '', location.pathname + location.search); };
+      const nb = box.querySelector('#v6xNew'); nb.onclick = () => {
+        if(set && nb.dataset.sure !== '1' && Object.keys(set.ratings).length){ nb.dataset.sure = '1'; nb.textContent = '再按一次確認（舊的一輪會保留）'; return; }
+        let R; try{ R = v6xBuild(); }catch(e){ status('產生失敗：' + ((e && e.message) || e)); return; }
+        if(!R.items.length){ status('衣櫃裡找不到這些單品，請先在這個網址匯入最新備份'); return; }
+        const s = { id: 'w' + Date.now().toString(36), created: new Date().toISOString(), app: APP_VERSION, kind: '個人體感預估', items: R.items, missing: R.missing, ratings: {} };
+        const d = v6xLoad(); d.sets.push(s); if(!v6xSave(d)){ status('儲存失敗（手機儲存空間可能不足）'); return; }
+        cur = s.id; render(); status(R.missing.length ? `有 ${R.missing.length} 套找不到單品，已略過` : '');
+      };
+      if(!set) return;
+      box.querySelectorAll('[data-v6xr]').forEach(b => b.onclick = () => { const [n, r] = b.dataset.v6xr.split(':'); const d = v6xLoad(); const s = d.sets.find(x => x.id === cur); if(!s) return;
+        const g = s.ratings[n] || {}; g.r = g.r === r ? null : r; g.at = new Date().toISOString(); s.ratings[n] = g; v6xSave(d); const y = box.scrollTop; render(); box.scrollTop = y; });
+      box.querySelectorAll('[data-v6xg]').forEach(b => b.onclick = () => { const [n, k] = b.dataset.v6xg.split(':'); const d = v6xLoad(); const s = d.sets.find(x => x.id === cur); if(!s) return;
+        const g = s.ratings[n] || {}; g.go = g.go === k ? null : k; g.at = new Date().toISOString(); s.ratings[n] = g; v6xSave(d); const y = box.scrollTop; render(); box.scrollTop = y; });
+      box.querySelectorAll('[data-v6xn]').forEach(t => t.onchange = () => { const n = t.dataset.v6xn; const d = v6xLoad(); const s = d.sets.find(x => x.id === cur); if(!s) return;
+        const g = s.ratings[n] || {}; g.note = t.value.slice(0, 200); s.ratings[n] = g; v6xSave(d); });
+      const json = () => JSON.stringify({ type: 'v6WarmCalib2', kind: '個人體感預估（非實際穿著回報）', exported: new Date().toISOString(), set: Object.assign({}, set, { items: set.items.map(it => Object.assign({}, it, { entry: undefined, figure: it.entry })) }) }, null, 1);
+      box.querySelector('#v6xExport').onclick = () => { try{ const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([json()], { type: 'application/json' })); a.download = `補充保暖確認_${set.created.slice(0, 10)}.json`; document.body.appendChild(a); a.click(); a.remove(); }catch(e){ status('下載失敗，請改用「複製結果」'); } };
+      box.querySelector('#v6xCopy').onclick = () => { const t = box.querySelector('#v6xOut'); t.style.display = ''; t.value = json(); t.select();
+        (navigator.clipboard ? navigator.clipboard.writeText(t.value) : Promise.reject()).then(() => status('已複製')).catch(() => status('已選取下方文字，請手動複製')); };
+      const del = box.querySelector('#v6xDel'); del.onclick = () => { if(del.dataset.sure !== '1'){ del.dataset.sure = '1'; del.textContent = '再按一次確認刪除（只刪研究資料）'; return; }
+        const d = v6xLoad(); d.sets = d.sets.filter(x => x.id !== cur); v6xSave(d); cur = d.sets.length ? d.sets[d.sets.length - 1].id : null; render(); };
+    };
+    render();
+  }
+  function v6xCard(set, it){
+    const g = set.ratings[it.n] || {};
+    const fig = (() => { try{ return it.entry ? wearFigureSvg(it.entry, 80, 144) : ''; }catch(err){ return ''; } })();
+    const rb = (r, t) => `<button type="button" data-v6xr="${it.n}:${r}" class="btn-press" style="flex:1 1 30%;min-width:84px;padding:9px 4px;border-radius:8px;font-size:13px;border:1px solid var(--ink);${g.r === r ? 'background:var(--ink);color:var(--paper);' : ''}">${t}</button>`;
+    const wx = (it.flags || []).length ? '・' + it.flags.join('、') : '';
+    return `<div style="background:#fff;border-radius:10px;padding:10px;margin:10px 0;">
+      <div style="display:flex;gap:10px;"><div style="flex:0 0 80px;">${fig}</div>
+        <div style="flex:1;font-size:12px;line-height:1.55;"><b style="font-size:14px;">#${it.n}</b> <b style="font-size:14px;color:var(--rust);">${it.temp}°C${pfEsc(wx)}</b>
+          ${it.lines.map(l => `<div><span style="opacity:.6;">${pfEsc(l.role)}</span> ${pfEsc(l.name)}<span style="opacity:.6;">（${pfEsc(l.colors)}）</span>${l.form ? `<span style="color:var(--rust);"> ${pfEsc(l.form)}</span>` : ''}</div>`).join('')}
+        </div></div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px;">${Object.entries(V6X_RATE).map(([k, t]) => rb(k, k + ' ' + t)).join('')}</div>
+      <div style="font-size:12px;margin-top:8px;opacity:.8;">如果是這個氣溫，我是否願意按照圖示穿法直接出門？（選填，只看保暖，不看造型喜好）</div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:4px;">${Object.entries(V6X_GO).map(([k, t]) => `<button type="button" data-v6xg="${it.n}:${k}" class="btn-press" style="flex:1 1 22%;min-width:70px;padding:8px 4px;border-radius:8px;font-size:12px;border:1px solid var(--ink);${g.go === k ? 'background:var(--ink);color:var(--paper);' : ''}">${t}</button>`).join('')}</div>
+      <input data-v6xn="${it.n}" value="${pfEsc(g.note || '').replace(/^—$/, '')}" placeholder="備註（選填，例如脖子冷、下身冷）" style="width:100%;margin-top:6px;padding:6px 8px;border:1px solid #ddd;border-radius:6px;font-size:12px;">
+    </div>`;
+  }
+  if(location.hash === '#v6warm2') v6Warm2Open();
+  window.addEventListener('hashchange', () => { if(location.hash === '#v6warm2') v6Warm2Open(); });
   // ==================== v6.0-alpha.1 研究頁結束 ====================
   // ==================== v6.0-alpha.2 研究頁：意圖補充 A／B（只讀；不寫任何資料） ====================
   try{ if(sessionStorage.getItem('v6IntentOff') === '1') V6_INTENT_CFG.on = false; }catch(e){}
