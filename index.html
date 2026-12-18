@@ -15398,6 +15398,18 @@
   }
   function exploreRemaining(ex){ return ex.pools[ex.mode].zones.reduce((n, z) => n + z.length, 0); }
   function explorePoolTotal(ex){ return ex.pools[ex.mode].info.kept; }
+  // ---- v6.0-alpha.3.1 B：跨頁單品柔性降權（研究開關）----
+  // 只作用於同一次推薦工作階段（同一個合格池；按「幫我搭」或條件改變會重建池＝清空紀錄；「再搭一次」延續）。
+  // 前 1／2／3 頁出現過的單品（鎖定的不算），抽選權重乘 0.3／0.55／0.8；同一套有多件重複時相乘，最低 0.1。
+  // 不改分數、資格、分區與去重；不寫入任何資料；候選不夠時照樣可以重複；沒有紀錄的第一頁和原本抽法完全相同。
+  const V6_XPAGE_CFG = { on: true, ages: [0.3, 0.55, 0.8], min: 0.1 };
+  function v6XpageFac(ex, o){
+    const h = ex.xHist || []; if(!h.length) return 1;
+    let f = 1;
+    CORE_ROLES.forEach(r => { const it = o.parts[r]; if(!it || ex.lockedIds.has(it.id)) return;
+      for(let k = 1; k <= V6_XPAGE_CFG.ages.length; k++){ const pg = h[h.length - k]; if(pg && pg.has(it.id)){ f *= V6_XPAGE_CFG.ages[k - 1]; break; } } });
+    return Math.max(V6_XPAGE_CFG.min, f);
+  }
   // 抽一回合：三區各一套；同頁優先不共用核心單品（鎖定的不算）與不同輪廓；某區耗盡由相鄰未耗盡的區補位
   function exploreDraw(ex){
     const Z = ex.pools[ex.mode].zones, page = [];
@@ -15411,13 +15423,17 @@
       if(!cand.length) cand = Z[src];
       const diffSil = cand.filter(o => !sils.has(silKeyOf(o.s.pr)));
       if(diffSil.length) cand = diffSil;
-      const o = cand[Math.floor(exploreRand() * cand.length)];
+      let o;
+      const w = V6_XPAGE_CFG.on ? cand.map(c => v6XpageFac(ex, c)) : null;
+      if(w && w.some(x => x !== 1)){ const sum = w.reduce((a, b) => a + b, 0); let x = exploreRand() * sum, k = 0; for(; k < w.length - 1; k++){ x -= w[k]; if(x < 0) break; } o = cand[k]; }
+      else o = cand[Math.floor(exploreRand() * cand.length)];
       Z[src].splice(Z[src].indexOf(o), 1);
       o._drawZone = zi; o._srcZone = src;
       coreIds(o).forEach(id => items.add(id)); sils.add(silKeyOf(o.s.pr));
       page.push(o); ex.shown.add(o._k);
     }
     ex.shownCount += page.length; ex.rounds++;
+    if(page.length){ const ids = new Set(); page.forEach(o => CORE_ROLES.forEach(r => { if(o.parts[r]) ids.add(o.parts[r].id); })); (ex.xHist = ex.xHist || []).push(ids); }
     return page;
   }
   function exploreSig(){ return JSON.stringify([outfitState, dataVersion]); }
@@ -15557,7 +15573,7 @@
   let compatStyle = null;
   const outfitSecOpen = new Set();   // 搭配設定裡展開中的區塊（重畫時保留）
   // 版本標記：確認手機上開的是不是最新版（每次改版更新）
-  const APP_VERSION = '2026-12-18 v6.0-alpha.2.5（意圖補充＋骨架去重＋褲子保底＋輪廓保底）';
+  const APP_VERSION = '2026-12-18 v6.0-alpha.3.1（意圖補充＋骨架去重＋褲子保底＋輪廓保底＋跨頁降權）';
   const ACCENT_MODE_INFO = {
     free: { label: '自由搭配', desc: '不限制次數，配色檢查通過就可以用（預設）' },
     none: { label: '不使用亮色點綴', desc: '內搭、襪子、帽子、包包只用黑白灰或呼應這套已有的顏色' },
@@ -18290,6 +18306,7 @@
   try{ if(sessionStorage.getItem('v6IntentOff') === '1') V6_INTENT_CFG.on = false; }catch(e){}
   try{ if(sessionStorage.getItem('v6FloorOff') === '1') V6_FLOOR_CFG.on = false; }catch(e){}
   try{ if(sessionStorage.getItem('v6R1Off') === '1') V6_R1_CFG.on = false; }catch(e){}
+  try{ const xv = sessionStorage.getItem('v6XpageOff'); if(xv === '1') V6_XPAGE_CFG.on = false; else if(xv === '0') V6_XPAGE_CFG.on = true; }catch(e){}
   let v6IntentLast = null;   // 研究頁自己跑的比較結果（只在記憶體）
   function v6IntentCompare(){
     const st = JSON.parse(JSON.stringify(outfitState));
@@ -18314,7 +18331,9 @@
       <b>褲子保底（alpha.2.4 研究開關）</b>：目前 <b>${V6_FLOOR_CFG.on ? '有' : '沒有'}</b>使用（每件褲子在配對階段至少留 3 組、層次階段至少留 4 組；關閉＝alpha.2.3）。<br>
       ${btn('v6FloorToggle', V6_FLOOR_CFG.on ? '改成不使用褲子保底' : '改成使用褲子保底')}<br>
       <b>實際輪廓預排保底（alpha.2.5 研究開關）</b>：目前 <b>${V6_R1_CFG.on ? '有' : '沒有'}</b>使用（B：L4＋R1；預排前 300 名中，每種實際輪廓至少 ${V6_R1_CFG.k} 套候選；關閉＝A：L4，等同 alpha.2.4）。這是候選保底，不是推薦頻率保證。<br>
-      ${btn('v6R1Toggle', V6_R1_CFG.on ? '改成 A：只用 L4（關閉輪廓保底）' : '改成 B：L4＋R1（開啟輪廓保底）')}
+      ${btn('v6R1Toggle', V6_R1_CFG.on ? '改成 A：只用 L4（關閉輪廓保底）' : '改成 B：L4＋R1（開啟輪廓保底）')}<br>
+      <b>跨頁單品柔性降權（alpha.3.1 抽選研究開關，和上面的輪廓保底無關）</b>：目前 <b>${V6_XPAGE_CFG.on ? '有' : '沒有'}</b>使用（B：同一次推薦裡，前 1／2／3 頁出現過的單品抽中機率 ×0.3／0.55／0.8，鎖定單品不算；關閉＝A：alpha.2.5 原始抽選）。不改分數與合格池；切換後請重新按「幫我搭」。<br>
+      ${btn('v6XpageToggle', V6_XPAGE_CFG.on ? '改成 A：原始抽選（關閉跨頁降權）' : '改成 B：跨頁單品柔性降權')}
       ${v6IntentLast && v6IntentLast.err ? `<div style="color:var(--rust);">${pfEsc(v6IntentLast.err)}</div>` : ''}
       ${!ex ? '<div style="opacity:.7;">還沒有結果：先在「幫我搭」按一次（開關要開著），或按上面的比較按鈕。</div>' : ''}</div>`;
     if(!ex) return h;
@@ -18342,6 +18361,7 @@
     return h;
   }
   function v6IntentBind(box, rerender){
+    const tx = box.querySelector('#v6XpageToggle'); if(tx) tx.addEventListener('click', () => { V6_XPAGE_CFG.on = !V6_XPAGE_CFG.on; try{ sessionStorage.setItem('v6XpageOff', V6_XPAGE_CFG.on ? '0' : '1'); }catch(e){} exploreState = null; rerender(); });
     const tr = box.querySelector('#v6R1Toggle'); if(tr) tr.addEventListener('click', () => { V6_R1_CFG.on = !V6_R1_CFG.on; try{ sessionStorage.setItem('v6R1Off', V6_R1_CFG.on ? '0' : '1'); }catch(e){} exploreState = null; rerender(); });
     const tf = box.querySelector('#v6FloorToggle'); if(tf) tf.addEventListener('click', () => { V6_FLOOR_CFG.on = !V6_FLOOR_CFG.on; try{ sessionStorage.setItem('v6FloorOff', V6_FLOOR_CFG.on ? '0' : '1'); }catch(e){} exploreState = null; rerender(); });
     const t = box.querySelector('#v6IntentToggle'); if(t) t.addEventListener('click', () => { V6_INTENT_CFG.on = !V6_INTENT_CFG.on; try{ sessionStorage.setItem('v6IntentOff', V6_INTENT_CFG.on ? '0' : '1'); }catch(e){} exploreState = null; rerender(); });
