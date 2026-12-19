@@ -14336,6 +14336,7 @@
     }
     if(conflicts.length || !bases.length || !bottoms.length || !shoes.length) return { outfits: [], missing: [], conflicts, ctx };
     v6wMarkCtx(ctx, state, bottoms);   // v6.0-alpha.3.4：推薦情境自動決定前襟；記下可用保暖長褲數（W5h）
+    v6hMarkCtx(ctx, state);   // v6.0-alpha.3.7：高溫外層穿著需求（只標記推薦情境）
 
     // ---- Step 1：風格種子（指定風格就用指定的；沒有就從可用單品裡找最常見的幾個風格）----
     let seeds;
@@ -15623,7 +15624,7 @@
   let compatStyle = null;
   const outfitSecOpen = new Set();   // 搭配設定裡展開中的區塊（重畫時保留）
   // 版本標記：確認手機上開的是不是最新版（每次改版更新）
-  const APP_VERSION = '2026-12-19 v6.0-alpha.3.5（意圖補充＋骨架去重＋褲子保底＋輪廓保底＋跨頁降權＋個人保暖與自動前襟＋疊穿公平性）';
+  const APP_VERSION = '2026-12-19 v6.0-alpha.3.7（意圖補充＋骨架去重＋褲子保底＋輪廓保底＋跨頁降權＋個人保暖與自動前襟＋疊穿公平性＋高溫外層需求）';
   const ACCENT_MODE_INFO = {
     free: { label: '自由搭配', desc: '不限制次數，配色檢查通過就可以用（預設）' },
     none: { label: '不使用亮色點綴', desc: '內搭、襪子、帽子、包包只用黑白灰或呼應這套已有的顏色' },
@@ -18540,6 +18541,34 @@
     ctx.w.v6lock = new Set(state.locked || []);
     ctx.w.v6thick = (bottoms || []).filter(it => categoriesOf(it).includes('長褲') && itemWarmth(it) >= 3).length;
   }
+  // ==================== v6.0-alpha.3.7 高溫外層穿著需求（研究開關，預設開啟）====================
+  // 習慣：一般大熱天不穿外套（再薄也不穿）；大太陽才穿抗UV輕薄外套，下雨才穿防水／防潑水外套。
+  // 規則：推薦情境、最低溫 ≥ 26°C，沒勾日曬強也沒下雨時，外層（和外套類型單品當中層）不進候選；
+  //   日曬強 → 外層需有「抗UV」；下雨 → 需有「防水」或「防潑水」；兩者同時成立符合其一即可。
+  //   使用者鎖定的外層、進階篩選指定要有外層時不受限。只影響候選資格：不加分、不解除過熱／疊穿限制、不改保暖值。
+  //   最低溫 < 26°C（含溫差日早晨較冷）不變。機能只看單品「機能」欄，不看品名。手動穿搭紀錄、收藏、靈感還原不受影響（只有推薦情境才帶標記）。
+  const V6_HOTOUT_CFG = { on: true, minT: 26 };
+  try{ if(sessionStorage.getItem('v6HotOutOff') === '1') V6_HOTOUT_CFG.on = false; }catch(e){}
+  function v6hMarkCtx(ctx, state){
+    if(!ctx || !ctx.w) return;
+    ctx.w.v6hot = true;
+    ctx.w.v6hLock = new Set(state.locked || []);
+    ctx.w.v6hReq = state.layerOuter === 'require';
+  }
+  function v6hBlocked(it, w){
+    const o = it && !it.virtual ? (it._orig || it._open || it) : null;
+    if(!o || (w.v6hLock && w.v6hLock.has(o.id))) return false;
+    return !((w.rain && hasFn(o, ['防水', '防潑水'])) || (w.sun && hasFn(o, ['抗UV'])));
+  }
+  const V6H_ORIG_WB = weatherBlock;
+  weatherBlock = function(parts, w, tol){
+    const r = V6H_ORIG_WB(parts, w, tol);
+    if(r || !V6_HOTOUT_CFG.on || !w || !w.v6hot || w.v6hReq) return r;
+    if(!((w.low !== undefined ? w.low : w.temp) >= V6_HOTOUT_CFG.minT)) return r;
+    if(parts.outer && v6hBlocked(parts.outer, w)) return '高溫沒有外層穿著需求';
+    if(!parts.outer && parts.mid && listOf(parts.mid._orig ? parts.mid._orig.garmentType : parts.mid.garmentType).includes('外套') && v6hBlocked(parts.mid, w)) return '高溫沒有外層穿著需求（外套當中層）';
+    return r;
+  };
   // ==================== v6.0-alpha.2 研究頁：意圖補充 A／B（只讀；不寫任何資料） ====================
   try{ if(sessionStorage.getItem('v6IntentOff') === '1') V6_INTENT_CFG.on = false; }catch(e){}
   try{ if(sessionStorage.getItem('v6FloorOff') === '1') V6_FLOOR_CFG.on = false; }catch(e){}
@@ -18576,6 +18605,8 @@
       ${btn('v6WarmToggle', V6_WARM_CFG.on ? '改成 A：alpha.3.1 原本保暖判斷' : '改成 B：alpha.3.4 保暖模型＋自動前襟')}
       <br><b>疊穿候選公平性與穿著角色一致性（alpha.3.5 研究開關，和上面幾個無關）</b>：目前 <b>${V6_LAYER_CFG.on ? '有' : '沒有'}</b>使用（B：外套類型單品擔任中層時依結構判斷是否扣分、襯衫中層比照可敞開判斷、每件有合法搭配的中層在疊穿階段留 4 組／前 400 留 2 組／預排前 300 留 2 組；只保障候選參與，不加分；關閉＝A：alpha.3.4）。切換後請重新按「幫我搭」。<br>
       ${btn('v6LayerToggle', V6_LAYER_CFG.on ? '改成 A：alpha.3.4 原本疊穿候選' : '改成 B：alpha.3.5 疊穿公平性')}
+      <br><b>高溫外層穿著需求（alpha.3.7 研究開關，和上面幾個無關）</b>：目前 <b>${V6_HOTOUT_CFG.on ? '有' : '沒有'}</b>使用（B：最低溫 ≥ 26°C 且沒勾日曬強、沒下雨時不推薦外套；日曬強需抗UV、下雨需防水或防潑水；鎖定或指定要外層不受限。關閉＝A：alpha.3.5 原本行為）。不改保暖值與評分。
+      ${btn('v6HotOutToggle', V6_HOTOUT_CFG.on ? '改成 A：高溫外套照原本推薦' : '改成 B：高溫外層要有穿著需求')}
       ${v6IntentLast && v6IntentLast.err ? `<div style="color:var(--rust);">${pfEsc(v6IntentLast.err)}</div>` : ''}
       ${!ex ? '<div style="opacity:.7;">還沒有結果：先在「幫我搭」按一次（開關要開著），或按上面的比較按鈕。</div>' : ''}</div>`;
     if(!ex) return h;
@@ -18605,6 +18636,7 @@
   function v6IntentBind(box, rerender){
     const tx = box.querySelector('#v6XpageToggle'); if(tx) tx.addEventListener('click', () => { V6_XPAGE_CFG.on = !V6_XPAGE_CFG.on; try{ sessionStorage.setItem('v6XpageOff', V6_XPAGE_CFG.on ? '0' : '1'); }catch(e){} exploreState = null; rerender(); });
     const tl = box.querySelector('#v6LayerToggle'); if(tl) tl.addEventListener('click', () => { V6_LAYER_CFG.on = !V6_LAYER_CFG.on; try{ sessionStorage.setItem('v6LayerOff', V6_LAYER_CFG.on ? '0' : '1'); }catch(e){} exploreState = null; rerender(); });
+    const th = box.querySelector('#v6HotOutToggle'); if(th) th.addEventListener('click', () => { V6_HOTOUT_CFG.on = !V6_HOTOUT_CFG.on; try{ sessionStorage.setItem('v6HotOutOff', V6_HOTOUT_CFG.on ? '0' : '1'); }catch(e){} exploreState = null; rerender(); });
     const tw = box.querySelector('#v6WarmToggle'); if(tw) tw.addEventListener('click', () => { V6_WARM_CFG.on = !V6_WARM_CFG.on; V6W_MEMO.clear(); v6wMemoSig = null; try{ sessionStorage.setItem('v6WarmOff', V6_WARM_CFG.on ? '0' : '1'); }catch(e){} exploreState = null; rerender(); });
     const tr = box.querySelector('#v6R1Toggle'); if(tr) tr.addEventListener('click', () => { V6_R1_CFG.on = !V6_R1_CFG.on; try{ sessionStorage.setItem('v6R1Off', V6_R1_CFG.on ? '0' : '1'); }catch(e){} exploreState = null; rerender(); });
     const tf = box.querySelector('#v6FloorToggle'); if(tf) tf.addEventListener('click', () => { V6_FLOOR_CFG.on = !V6_FLOOR_CFG.on; try{ sessionStorage.setItem('v6FloorOff', V6_FLOOR_CFG.on ? '0' : '1'); }catch(e){} exploreState = null; rerender(); });
