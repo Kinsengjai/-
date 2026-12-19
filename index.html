@@ -11901,7 +11901,7 @@
     }
     // 5. 焦點分配：主角最多一兩件，兩件要有共同的顏色、材質或圖案
     const vis = ['outer', 'mid', 'base', 'bottom', 'shoes'].map(r => parts[r]).filter(Boolean);
-    const heroes = vis.filter(isHero);
+    const heroes = vis.filter(isHero).filter(it => !viscHidden(parts, it));   // alpha.4.1：確認完全被遮住的單品不算視覺主角
     // v5.14 D：只有「有設計對比」的主角才算互相競爭；只是份量大、存在感高的單品（寬褲、厚底鞋）當配角，不算搶戲
     const sigHeroes = AES_CFG.focusCtx ? heroes.filter(heroSignal) : heroes;
     const lead = sigHeroes.length ? sigHeroes : (heroes.length === 1 ? heroes : []);
@@ -12450,7 +12450,7 @@
       const it = parts[role];
       if(!it) return;
       let area = COLOR_AREA[role];
-      if((role === 'base' || role === 'mid') && parts.outer) area = 1;
+      area = viscRoleArea(role, parts, area); if(area <= 0) return;   // alpha.4.1：確認看不到／未知／有條件露出的層不計入穩定面積
       if(role === 'inner' && innerHidden(parts)) return;   // v5.10：完全被遮住的內搭不參與任何顏色判斷（色塊、呼應、同色系、點綴）
       if(role === 'socks') area = (parts.bottom && categoriesOf(parts.bottom).includes('短褲')) ? 0.6 : 0.2;
       (it.colors || []).forEach((c, i) => {
@@ -12458,7 +12458,7 @@
         const a = i === 0 ? area : area * 0.25;
         total += a;
         const inf = colorInfo(c);
-        if(inf && inf.hueful) entries.push({ inf, a, role, it });
+        if(inf && inf.hueful) entries.push({ inf, a, role, it, lv: viscRoleLevel(role, parts) });
       });
     });
     const ok = { status: 'pass', issues: [] };
@@ -12470,14 +12470,15 @@
     const fams = [];
     entries.forEach(e => {
       let f = fams.find(f => hueGap(f.h, e.inf.h) <= 30);
-      if(!f){ f = { h: e.inf.h, info: e.inf, area: 0, pres: 0, regions: new Set(), roles: new Set(), items: new Set() }; fams.push(f); }
+      if(!f){ f = { h: e.inf.h, info: e.inf, area: 0, pres: 0, regions: new Set(), roles: new Set(), items: new Set(), lvs: [] }; fams.push(f); }
+      f.lvs.push(e.lv);
       f.area += e.a; f.pres += presence(e);
       // 長褲時襪子幾乎看不到，不算「呼應」的區塊（只是延伸褲色）
       if(e.role !== 'socks' || shorts) f.regions.add(COLOR_REGION[e.role]);
       f.roles.add(e.role); f.items.add(e.it);
     });
     if(fams.length < 2) return ok;   // 只有一個色系（含全身無色＋單一點綴）＝通過
-    fams.forEach(f => { f.share = f.area / total; });
+    fams.forEach(f => { f.share = f.area / total; f.localAcc = V6_VISC_CFG.on && f.share < 0.2 && f.lvs.length > 0 && f.lvs.every(l => VISC_SHOWN.includes(l)); });   // alpha.4.1：只從被遮住的層露出一點點的有彩色＝局部點綴
     fams.sort((a, b) => b.pres - a.pres);
     const D = fams[0];
     const issues = [];
@@ -12504,6 +12505,7 @@
         issues.push({ type: 'twoAccents', sev: 'warn', roles, text: `${roleText(F)}的${A}和${[...D.roles].map(r => OUTFIT_ROLE_LABELS[r]).join('、')}的${B}兩個點綴色沒有關聯，各自為政` });
         return;
       }
+      if(F.localAcc) return;   // alpha.4.1：局部露出的有彩色不因沒有同色呼應就算孤立色
       if(roles.every(r => ACCENT_ROLES.includes(r))){
         // 小配件／內搭的點綴：類似色或明確的色輪對比算有意圖；卡在中間的色相差比較尷尬
         if(d > 40 && d < 75) issues.push({ type: 'accent', sev: 'warn', roles, text: `${roleText(F)}的${A}和主色${B}色相差得不上不下，點綴感不明確` });
@@ -12524,17 +12526,24 @@
       for(let i = issues.length - 1; i >= 0; i--) if(issues[i].type === 'muddy') issues.splice(i, 1);
       issues.push({ type: 'dark3', sev: 'fail', roles: darkRoles, text: `${names}三種深色色相都不同，又沒有單品串起來，整體混濁` });
     }
+    // alpha.4.1：局部露出的點綴色只放行「一個」；兩個以上色相不同的局部點綴，仍算各自為政（避免小面積顏色一律視為合理）
+    { const locs = fams.filter(f => f.localAcc && f.share >= 0.03);
+      if(locs.length >= 2 && !issues.some(x => x.type === 'twoAccents')){
+        outer: for(let i = 0; i < locs.length; i++) for(let j = i + 1; j < locs.length; j++){
+          if(hueGap(locs[i].h, locs[j].h) > 40 && ![...locs[i].items].some(it => locs[j].items.has(it))){ issues.push({ type: 'twoAccents', sev: 'warn', roles: [...locs[i].roles, ...locs[j].roles], text: `${roleText(locs[i])}的${cnOf(locs[i].info.c)}和${roleText(locs[j])}的${cnOf(locs[j].info.c)}兩個局部露出的點綴色沒有關聯，各自為政` }); break outer; }
+        } } }
     const status = issues.some(x => x.sev === 'fail') ? 'fail' : issues.length ? 'warn' : 'pass';
     return { status, issues };
   }
   function colorLogic(parts){
-    const w = {}, where = {};
-    const add = (c, wt, role) => { w[c] = (w[c] || 0) + wt; (where[c] = where[c] || new Set()).add(COLOR_REGION[role]); };
+    const w = {}, where = {}, lvs = {}, skipped = [];
+    const add = (c, wt, role) => { w[c] = (w[c] || 0) + wt; (where[c] = where[c] || new Set()).add(COLOR_REGION[role]); (lvs[c] = lvs[c] || new Set()).add(viscRoleLevel(role, parts)); };
     Object.keys(COLOR_AREA).forEach(role => {
       const it = parts[role];
       if(!it) return;
       let area = COLOR_AREA[role];
-      if((role === 'base' || role === 'mid') && parts.outer) area = 1;
+      area = viscRoleArea(role, parts, area);
+      if(area <= 0){ if(it.colors && it.colors[0]) skipped.push({ role, lv: viscRoleLevel(role, parts), c: it.colors[0] }); return; }   // alpha.4.1
       if(role === 'inner' && innerHidden(parts)) return;   // v5.10：完全被遮住的內搭不參與任何顏色判斷（色塊、呼應、同色系、點綴）
       if(role === 'socks') area = (parts.bottom && categoriesOf(parts.bottom).includes('短褲')) ? 0.6 : 0.2;   // 穿短褲時襪子比較顯眼
       const cols = it.colors || [];
@@ -12548,6 +12557,7 @@
     const share = n => w[n] / total;
     const main = sorted[0];
     const visible = sorted.filter(n => share(n) >= 0.04);
+    const minor = V6_VISC_CFG.on ? sorted.filter(n => share(n) < 0.04 && [...lvs[n]].some(l => VISC_SHOWN.includes(l))) : [];   // alpha.4.1：確認有露出、但面積不到 4% 的顏色（局部點綴；不計入主要顏色數）
     const nonNeutral = visible.filter(n => colorClassOf(n) !== 'neutral');
     const bright = visible.filter(n => colorClassOf(n) === 'bright');
     let maxHue = 0;
@@ -12583,8 +12593,10 @@
       else{ score *= 0.72; warn.push('有兩件明顯花式，建議只留一件'); }
     }else if(pats.length >= 3){ score *= 0.45; warn.push(`有 ${pats.length} 件明顯花式，太花了`); }
     const subs = visible.slice(1, 3);
-    const text = `主色 ${main}${subs.length ? `，輔色 ${subs.join('、')}` : ''}；${label}${echoMain ? `，${echoMain.c}色在${echoMain.regions.map(r => REGION_LABEL[r]).join('、')}呼應` : ''}`;
-    return { score: clamp01(score), kind, label, text, main, subs, echo: echoMain, bright, good, warn, names: visible, harmony };
+    const text = `主色 ${main}${subs.length ? `，輔色 ${subs.join('、')}` : ''}；${label}${echoMain ? `，${echoMain.c}色在${echoMain.regions.map(r => REGION_LABEL[r]).join('、')}呼應` : ''}${minor.length ? `；局部可見 ${minor.join('、')}` : ''}`;
+    const sk = lv => skipped.filter(x => lv.includes(x.lv)).map(x => `${x.c}（${PF_ROLE_LABEL[x.role]}）`);
+    const visc = V6_VISC_CFG.on && viscInfo(parts) ? { main: visible.slice(), minor: minor.slice(), hidden: sk(['hidden']), cond: sk(['cond']), unsure: sk(['uncertain']), levels: viscInfo(parts).level } : null;
+    return { score: clamp01(score), kind, label, text, main, subs, echo: echoMain, bright, good, warn, names: visible, harmony, minor, visc };
   }
 
   // ---- 材質與季節 ----
@@ -13085,6 +13097,60 @@
     return vis;
   }
   const PF_VIS_W = { full: 1, front: 0.45, partial: 0.3, edge: 0.12, uncertain: 0, cond: 0, hidden: 0 };
+  // ==================== v6.0-alpha.4.1 實際可見配色面積（研究開關 v6VisOff；B＝預設開啟，A＝alpha.3.7 原本配色）====================
+  // 共用 pfVisibility2 的可見度（alpha.1.1 已校準）：被遮住的上身層，面積依可見程度折算，總面積維持不變（重新分配）；
+  // 確認看不到的層不參與配色與主角判斷；資料不足／有條件才露出的層暫不計入穩定面積（不加分也不扣分，只留描述）。
+  const V6_VISC_CFG = { on: true };
+  try{ if(sessionStorage.getItem('v6VisOff') === '1') V6_VISC_CFG.on = false; }catch(e){}
+  const VISC_CACHE = new Map(); let viscDv = -1;
+  const VISC_SHOWN = ['front', 'partial', 'edge'];   // 確認有露出（只露邊緣也算）
+  function viscKey(parts){
+    return ['base', 'mid', 'outer', 'inner'].map(r => { const it = parts[r]; if(!it) return '-'; const o = it._orig || it._open || it;
+      return (it.virtual ? 'v' + (it.colors || []).join('/') : o.id) + (it._front || '') + (it._cinch ? 'c' : '') + (it._side || ''); }).join('|');
+  }
+  function viscInfo(parts){
+    if(!V6_VISC_CFG.on) return null;
+    const order = ['base', 'mid', 'outer'].filter(r => parts[r]);
+    if(order.length < 2) return null;
+    if(viscDv !== dataVersion){ VISC_CACHE.clear(); viscDv = dataVersion; }
+    const k = viscKey(parts);
+    if(VISC_CACHE.has(k)) return VISC_CACHE.get(k);
+    let vis = null;
+    try{ vis = pfVisibility2(parts, null, { mode: 'rec' }); }catch(e){ vis = null; }
+    let r = null;
+    if(vis){
+      const top = order[order.length - 1];
+      const budget = parts.outer ? 3 + order.length - 1 : order.reduce((a, x) => a + COLOR_AREA[x], 0);   // 和 alpha.3.7 相同的上身總面積
+      const raw = {}, level = {};
+      order.forEach(x => { const lv = x === top ? 'full' : (vis[x] ? vis[x].level : 'full'); level[x] = lv; raw[x] = COLOR_AREA[x] * (lv in PF_VIS_W ? PF_VIS_W[lv] : 1); });
+      const tot = order.reduce((a, x) => a + raw[x], 0) || 1;
+      const area = {}; order.forEach(x => { area[x] = raw[x] / tot * budget; });
+      r = { area, level };
+    }
+    if(VISC_CACHE.size > 30000) VISC_CACHE.clear();
+    VISC_CACHE.set(k, r);
+    return r;
+  }
+  function viscRoleArea(role, parts, area){
+    if(role === 'base' || role === 'mid' || role === 'outer'){
+      const r = viscInfo(parts);
+      if(r) return r.area[role];
+      return (role !== 'outer' && parts.outer) ? 1 : area;   // alpha.3.7 原本的算法
+    }
+    return area;
+  }
+  function viscRoleLevel(role, parts){ const r = (role === 'base' || role === 'mid' || role === 'outer') ? viscInfo(parts) : null; return r ? r.level[role] : 'full'; }
+  function viscHidden(parts, it){
+    const r = viscInfo(parts); if(!r) return false;
+    const role = ['base', 'mid', 'outer'].find(x => parts[x] === it);
+    return !!role && r.level[role] === 'hidden';
+  }
+  function viscLine(v){
+    if(!v) return '';
+    const L = { full: '外露', front: '前襟一條', partial: '部分', edge: '只露邊緣', cond: '有條件', uncertain: '不確定', hidden: '看不到' };
+    const lv = Object.entries(v.levels || {}).map(([r, l]) => `${PF_ROLE_LABEL[r]}${L[l] || l}`).join('、');
+    return `<br><span style="opacity:.85;">實際可見配色：主要 ${v.main.join('、') || '—'}${v.minor.length ? `｜局部 ${v.minor.join('、')}` : ''}${v.hidden.length ? `｜看不到（不計）${v.hidden.join('、')}` : ''}${v.cond.length ? `｜有條件才露出 ${v.cond.join('、')}` : ''}${v.unsure.length ? `｜未知 ${v.unsure.join('、')}` : ''}（${lv}）</span>`;
+  }
   const PF_VIS_LABEL = { full: '外露', front: '前襟露出一條', partial: '部分露出', edge: '只露領口／下擺／袖口', uncertain: '不確定', cond: '有條件才露出', hidden: '完全看不到' };
   // ---- C. 整體造型效果 ----
   function outfitProfile(parts, s, opt){
@@ -13245,7 +13311,7 @@
       tags, coreScheme, lightness: lc, lRange: Math.round(lRange * 100) / 100, inOut, echo,
       neutralShare: Math.round(neutralShare * 100) / 100, huefulShare: Math.round(huefulShare * 100) / 100, families: fams.map(f => cnOf(f.c)),
       accents: accents.map(x => ({ r: x.r, c: x.c })), revealCut: rv.fn === 'separate' ? '露層切開同色塊' : rv.fn === 'pop' ? '露層做出局部亮點' : rv.fn === 'transition' ? '露層做明暗過渡' : null,
-      hiddenColors, maybeColors, engineHarmony: s && s.co && s.co.harmony ? s.co.harmony.status : null,
+      hiddenColors, maybeColors, engineHarmony: s && s.co && s.co.harmony ? s.co.harmony.status : null, engineVis: s && s.co ? s.co.visc || null : null,
       areaNote: '面積為估算：沿用引擎配色面積（COLOR_AREA），再依上身各層的可見程度折算；不是實際面積'
     };
     // 8) 材質（看得到的衣服）
@@ -15624,7 +15690,7 @@
   let compatStyle = null;
   const outfitSecOpen = new Set();   // 搭配設定裡展開中的區塊（重畫時保留）
   // 版本標記：確認手機上開的是不是最新版（每次改版更新）
-  const APP_VERSION = '2026-12-19 v6.0-alpha.3.7（意圖補充＋骨架去重＋褲子保底＋輪廓保底＋跨頁降權＋個人保暖與自動前襟＋疊穿公平性＋高溫外層需求）';
+  const APP_VERSION = '2026-12-19 v6.0-alpha.4.1（意圖補充＋骨架去重＋褲子保底＋輪廓保底＋跨頁降權＋個人保暖與自動前襟＋疊穿公平性＋高溫外層需求＋實際可見配色）';
   const ACCENT_MODE_INFO = {
     free: { label: '自由搭配', desc: '不限制次數，配色檢查通過就可以用（預設）' },
     none: { label: '不使用亮色點綴', desc: '內搭、襪子、帽子、包包只用黑白灰或呼應這套已有的顏色' },
@@ -18310,7 +18376,7 @@
     const sec = (t, body) => `<div style="margin-top:6px;"><div class="fsec-title">${t}</div><div style="font-size:12px;line-height:1.6;">${body}</div></div>`;
     const vol = `量感關係 ${pfVal(p.volume.relation)}（上 ${pfEsc(p.volume.upper.v)}／下 ${pfEsc(p.volume.lower.v)}${p.volume.bothWide ? '・上下都寬' : ''}${p.volume.heavier === 'upper' ? '・上身較重' : p.volume.heavier === 'lower' ? '・下身較重' : ''}）<br>整套輪廓 ${pfVal(p.silhouette)}${p.silhouette.from ? `<span style="opacity:.6;">（${pfEsc(p.silhouette.from)}）</span>` : ''}<br>褲管線條 ${pfVal(p.line.type)}・褲口寬度 ${pfVal(p.line.hemAbs)}${p.line.cinchedBottom ? '・褲口收起來' : ''}<br>腰線／切割 ${pfVal(p.waist)}${p.waist.from ? `<span style="opacity:.6;">（${pfEsc(p.waist.from)}）</span>` : ''}${p.structure.length ? '<br>結構 ' + p.structure.map(x => pfEsc(x.text)).join('、') : ''}${Object.values(p.garmentShape).filter(x => x.changed).map(x => '<br>形態變化 ' + pfEsc(x.changed)).join('')}`;
     const lay = `實際穿著 ${p.layers.worn} 件・上身 ${p.layers.upperWorn} 層（不含內搭 ${p.layers.upperWornExInner}）・看得到 ${p.layers.upperVisible} 層${p.layers.innerWorn ? `・內搭${p.layers.innerExposed ? '有外露' : '有穿但沒外露'}` : ''}${p.layers.reveals.length ? '<br>露層 ' + p.layers.reveals.map(x => `${x.label}（${PF_ROLE_LABEL[x.u]}→${PF_ROLE_LABEL[x.o]}${x.contrast ? '・' + x.contrast + '有差' : ''}${x.ok ? '' : '・不成立'}）`).join('、') : ''}`;
-    const col = `${p.color.tags.map(pfEsc).join('、') || '—'}・${pfEsc(p.color.lightness)}${p.color.inOut ? '・' + pfEsc(p.color.inOut.text) : ''}${p.color.echo.length ? '<br>上下呼應 ' + p.color.echo.map(x => `${pfEsc(x.c)}（${PF_ROLE_LABEL[x.from]}→${PF_ROLE_LABEL[x.to]}${x.exact ? '' : '・同色相'}）`).join('、') : ''}${p.color.accents.length ? '<br>亮色 ' + p.color.accents.map(x => `${pfEsc(x.c)}（${PF_ROLE_LABEL[x.r]}）`).join('、') : ''}${p.color.revealCut ? '<br>' + pfEsc(p.color.revealCut) : ''}${(p.color.maybeColors || []).length ? '<br><span style="opacity:.6;">可能看得到、暫不計入：' + p.color.maybeColors.map(x => `${pfEsc(x.c)}（${PF_ROLE_LABEL[x.r]}）`).join('、') + '</span>' : ''}${p.color.hiddenColors.length ? '<br><span style="opacity:.6;">看不到、不計入：' + p.color.hiddenColors.map(x => `${pfEsc(x.c)}（${PF_ROLE_LABEL[x.r]}）`).join('、') + '</span>' : ''}<br><span style="opacity:.55;font-size:10.5px;">${pfEsc(p.color.areaNote)}${p.color.engineHarmony ? `・引擎配色檢查：${pfEsc(p.color.engineHarmony)}` : ''}</span>`;
+    const col = `${p.color.tags.map(pfEsc).join('、') || '—'}・${pfEsc(p.color.lightness)}${p.color.inOut ? '・' + pfEsc(p.color.inOut.text) : ''}${p.color.echo.length ? '<br>上下呼應 ' + p.color.echo.map(x => `${pfEsc(x.c)}（${PF_ROLE_LABEL[x.from]}→${PF_ROLE_LABEL[x.to]}${x.exact ? '' : '・同色相'}）`).join('、') : ''}${p.color.accents.length ? '<br>亮色 ' + p.color.accents.map(x => `${pfEsc(x.c)}（${PF_ROLE_LABEL[x.r]}）`).join('、') : ''}${p.color.revealCut ? '<br>' + pfEsc(p.color.revealCut) : ''}${(p.color.maybeColors || []).length ? '<br><span style="opacity:.6;">可能看得到、暫不計入：' + p.color.maybeColors.map(x => `${pfEsc(x.c)}（${PF_ROLE_LABEL[x.r]}）`).join('、') + '</span>' : ''}${p.color.hiddenColors.length ? '<br><span style="opacity:.6;">看不到、不計入：' + p.color.hiddenColors.map(x => `${pfEsc(x.c)}（${PF_ROLE_LABEL[x.r]}）`).join('、') + '</span>' : ''}${viscLine(p.color.engineVis)}<br><span style="opacity:.55;font-size:10.5px;">${pfEsc(p.color.areaNote)}${p.color.engineHarmony ? `・引擎配色檢查：${pfEsc(p.color.engineHarmony)}` : ''}</span>`;
     const mat = `${p.material.visibleAxes.length ? '看得到的質感差異：' + p.material.visibleAxes.map(pfEsc).join('、') : '看得到的質感差異：推不出明顯差異'}・材質種類 ${p.material.labelKinds}${p.material.sameColorDiffMaterial.length ? '<br>同色異材質 ' + p.material.sameColorDiffMaterial.map(x => `${pfEsc((pfById(x.a) || {}).name || '').slice(0, 14)}／${pfEsc((pfById(x.b) || {}).name || '').slice(0, 14)}（${x.axes.join('、')}）`).join('；') : ''}${p.material.note ? '<br><span style="opacity:.6;">' + pfEsc(p.material.note) + '</span>' : ''}`;
     const foc = `${pfEsc(p.focus.mode)}${p.focus.foci.length ? '：' + p.focus.foci.map(r => PF_ROLE_LABEL[r]).join('、') : ''}${p.focus.uncertain ? '（不確定）' : ''}<br><span style="opacity:.7;">既有主角判斷（評分用）：${p.focus.engineLead.length ? p.focus.engineLead.map(r => PF_ROLE_LABEL[r]).join('、') : '無'}${p.focus.diff.onlyEngine.length || p.focus.diff.onlyContext.length ? `・差異：${p.focus.diff.onlyEngine.length ? '只有既有判斷 ' + p.focus.diff.onlyEngine.map(r => PF_ROLE_LABEL[r]).join('、') : ''}${p.focus.diff.onlyContext.length ? ' 只有情境判斷 ' + p.focus.diff.onlyContext.map(r => PF_ROLE_LABEL[r]).join('、') : ''}` : ''}</span>`;
     const f2 = p.focus2 && !p.focus2.err ? p.focus2 : null;
@@ -18605,6 +18671,8 @@
       ${btn('v6WarmToggle', V6_WARM_CFG.on ? '改成 A：alpha.3.1 原本保暖判斷' : '改成 B：alpha.3.4 保暖模型＋自動前襟')}
       <br><b>疊穿候選公平性與穿著角色一致性（alpha.3.5 研究開關，和上面幾個無關）</b>：目前 <b>${V6_LAYER_CFG.on ? '有' : '沒有'}</b>使用（B：外套類型單品擔任中層時依結構判斷是否扣分、襯衫中層比照可敞開判斷、每件有合法搭配的中層在疊穿階段留 4 組／前 400 留 2 組／預排前 300 留 2 組；只保障候選參與，不加分；關閉＝A：alpha.3.4）。切換後請重新按「幫我搭」。<br>
       ${btn('v6LayerToggle', V6_LAYER_CFG.on ? '改成 A：alpha.3.4 原本疊穿候選' : '改成 B：alpha.3.5 疊穿公平性')}
+      <br><b>實際可見配色（alpha.4.1 研究開關，和上面幾個無關）</b>：目前 <b>${V6_VISC_CFG.on ? '有' : '沒有'}</b>使用（B：配色面積依各層實際可見程度重新分配，完全看不到的層不算配色與主角，露出一點點的有彩色保留為局部點綴；關閉＝A：alpha.3.7 原本配色）。不改評分權重。
+      ${btn('v6VisToggle', V6_VISC_CFG.on ? '改成 A：配色照 alpha.3.7' : '改成 B：實際可見配色')}
       <br><b>高溫外層穿著需求（alpha.3.7 研究開關，和上面幾個無關）</b>：目前 <b>${V6_HOTOUT_CFG.on ? '有' : '沒有'}</b>使用（B：最低溫 ≥ 26°C 且沒勾日曬強、沒下雨時不推薦外套；日曬強需抗UV、下雨需防水或防潑水；鎖定或指定要外層不受限。關閉＝A：alpha.3.5 原本行為）。不改保暖值與評分。
       ${btn('v6HotOutToggle', V6_HOTOUT_CFG.on ? '改成 A：高溫外套照原本推薦' : '改成 B：高溫外層要有穿著需求')}
       ${v6IntentLast && v6IntentLast.err ? `<div style="color:var(--rust);">${pfEsc(v6IntentLast.err)}</div>` : ''}
@@ -18636,6 +18704,7 @@
   function v6IntentBind(box, rerender){
     const tx = box.querySelector('#v6XpageToggle'); if(tx) tx.addEventListener('click', () => { V6_XPAGE_CFG.on = !V6_XPAGE_CFG.on; try{ sessionStorage.setItem('v6XpageOff', V6_XPAGE_CFG.on ? '0' : '1'); }catch(e){} exploreState = null; rerender(); });
     const tl = box.querySelector('#v6LayerToggle'); if(tl) tl.addEventListener('click', () => { V6_LAYER_CFG.on = !V6_LAYER_CFG.on; try{ sessionStorage.setItem('v6LayerOff', V6_LAYER_CFG.on ? '0' : '1'); }catch(e){} exploreState = null; rerender(); });
+    const tv = box.querySelector('#v6VisToggle'); if(tv) tv.addEventListener('click', () => { V6_VISC_CFG.on = !V6_VISC_CFG.on; VISC_CACHE.clear(); try{ sessionStorage.setItem('v6VisOff', V6_VISC_CFG.on ? '0' : '1'); }catch(e){} dataVersion++; exploreState = null; rerender(); });
     const th = box.querySelector('#v6HotOutToggle'); if(th) th.addEventListener('click', () => { V6_HOTOUT_CFG.on = !V6_HOTOUT_CFG.on; try{ sessionStorage.setItem('v6HotOutOff', V6_HOTOUT_CFG.on ? '0' : '1'); }catch(e){} exploreState = null; rerender(); });
     const tw = box.querySelector('#v6WarmToggle'); if(tw) tw.addEventListener('click', () => { V6_WARM_CFG.on = !V6_WARM_CFG.on; V6W_MEMO.clear(); v6wMemoSig = null; try{ sessionStorage.setItem('v6WarmOff', V6_WARM_CFG.on ? '0' : '1'); }catch(e){} exploreState = null; rerender(); });
     const tr = box.querySelector('#v6R1Toggle'); if(tr) tr.addEventListener('click', () => { V6_R1_CFG.on = !V6_R1_CFG.on; try{ sessionStorage.setItem('v6R1Off', V6_R1_CFG.on ? '0' : '1'); }catch(e){} exploreState = null; rerender(); });
