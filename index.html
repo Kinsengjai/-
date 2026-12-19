@@ -12500,12 +12500,12 @@
           issues.push({ type: 'chroma', sev: 'warn', roles, text: `${A}和${B}一個鮮豔、一個灰暗，大面積放在一起有點衝突` });
         return;
       }
+      if(F.localAcc) return;   // alpha.4.1：局部露出的有彩色不因沒有同色呼應就算孤立色，也不和主色系算「各自為政」（12-19 收尾）
       // 主色系本身也只是小點綴（全身多半無色）：兩個點綴色各自為政
       if(D.share < 0.18 && d > 40){
         issues.push({ type: 'twoAccents', sev: 'warn', roles, text: `${roleText(F)}的${A}和${[...D.roles].map(r => OUTFIT_ROLE_LABELS[r]).join('、')}的${B}兩個點綴色沒有關聯，各自為政` });
         return;
       }
-      if(F.localAcc) return;   // alpha.4.1：局部露出的有彩色不因沒有同色呼應就算孤立色
       if(roles.every(r => ACCENT_ROLES.includes(r))){
         // 小配件／內搭的點綴：類似色或明確的色輪對比算有意圖；卡在中間的色相差比較尷尬
         if(d > 40 && d < 75) issues.push({ type: 'accent', sev: 'warn', roles, text: `${roleText(F)}的${A}和主色${B}色相差得不上不下，點綴感不明確` });
@@ -12526,12 +12526,7 @@
       for(let i = issues.length - 1; i >= 0; i--) if(issues[i].type === 'muddy') issues.splice(i, 1);
       issues.push({ type: 'dark3', sev: 'fail', roles: darkRoles, text: `${names}三種深色色相都不同，又沒有單品串起來，整體混濁` });
     }
-    // alpha.4.1：局部露出的點綴色只放行「一個」；兩個以上色相不同的局部點綴，仍算各自為政（避免小面積顏色一律視為合理）
-    { const locs = fams.filter(f => f.localAcc && f.share >= 0.03);
-      if(locs.length >= 2 && !issues.some(x => x.type === 'twoAccents')){
-        outer: for(let i = 0; i < locs.length; i++) for(let j = i + 1; j < locs.length; j++){
-          if(hueGap(locs[i].h, locs[j].h) > 40 && ![...locs[i].items].some(it => locs[j].items.has(it))){ issues.push({ type: 'twoAccents', sev: 'warn', roles: [...locs[i].roles, ...locs[j].roles], text: `${roleText(locs[i])}的${cnOf(locs[i].info.c)}和${roleText(locs[j])}的${cnOf(locs[j].info.c)}兩個局部露出的點綴色沒有關聯，各自為政` }); break outer; }
-        } } }
+    // alpha.4.1 收尾：取消「兩個局部點綴各自為政」規則（使用者 12-19 決策；多個局部顏色可共同構成疊穿層次）
     const status = issues.some(x => x.sev === 'fail') ? 'fail' : issues.length ? 'warn' : 'pass';
     return { status, issues };
   }
