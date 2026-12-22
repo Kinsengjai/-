@@ -13151,19 +13151,6 @@
     const lv = Object.entries(v.levels || {}).map(([r, l]) => `${PF_ROLE_LABEL[r]}${L[l] || l}`).join('、');
     return `<br><span style="opacity:.85;">實際可見配色：主要 ${v.main.join('、') || '—'}${v.minor.length ? `｜局部 ${v.minor.join('、')}` : ''}${v.hidden.length ? `｜看不到（不計）${v.hidden.join('、')}` : ''}${v.cond.length ? `｜有條件才露出 ${v.cond.join('、')}` : ''}${v.unsure.length ? `｜未知 ${v.unsure.join('、')}` : ''}（${lv}）</span>`;
   }
-  // ==================== v6.0-alpha.5.2 同一組衣服的鞋款上限（研究開關 v6DivOff；關閉＝alpha.4.4）====================
-  // 進最後 400 套時，同一組衣服（外層＋中層＋主要上衣＋下身，含下擺收束與雙面使用面）優先只留分數最高的 3 種鞋；
-  // 其餘鞋款排到後面，不足 400 套才補回。只改截斷順序：不改分數、資格、門檻；指定風格合格的仍整批排在不合格的前面。
-  const V6_DIV_CFG = { on: true, shoes: 3 };
-  try{ if(sessionStorage.getItem('v6DivOff') === '1') V6_DIV_CFG.on = false; }catch(e){}
-  const v6ClothKey = p => ['outer', 'mid', 'base', 'bottom'].map(r => p[r] ? p[r].id + (p[r]._cinch ? 'C' : '') + (p[r]._side === 'B' ? 'B' : '') : '-').join('|');
-  function v6ShoeCapOrder(ord, isBad){   // ord 已照（風格合格 → 分數）排好
-    if(!V6_DIV_CFG.on) return ord;
-    const seen = {}, G = [[], [], [], []];
-    ord.forEach(c => { const k = v6ClothKey(c.parts), over = (seen[k] = (seen[k] || 0) + 1) > V6_DIV_CFG.shoes; G[(isBad(c) ? 2 : 0) + (over ? 1 : 0)].push(c); });
-    return G[0].concat(G[1], G[2], G[3]);
-  }
-
   // ==================== v6.0-alpha.4.4 色彩關係與色彩焦點競爭（研究開關 v6ColOff；關閉＝alpha.4.2）====================
   // b：搭配剖面的色彩關係描述，只描述不計分
   // c0：同一件單品的同色系深淺（例如紫＋深紫）不算兩個亮色互搶；不同色系、不同單品的亮色照舊
@@ -14782,8 +14769,7 @@
       return { outfits: [], missing: [], conflicts: ['鎖定的單品沒辦法組成一套（例如只能內搭的單品需要再有中層或外層）'], ctx };
     }
     finalCands.sort((a, b) => b.total - a.total);
-    { const ord = v6ShoeCapOrder(floorSort(finalCands), c => !!(CAND_CFG.floorFirst && floorAxis) && CORE_ROLES.some(r => itemFloorBad(c.parts[r])));   // v6.0-alpha.5.2 D2
-      finalCands = keepCover(ord, ord.slice(0, CAND_CFG.finalN));
+    { const ord = floorSort(finalCands); finalCands = keepCover(ord, ord.slice(0, CAND_CFG.finalN));
       if(V6_LAYER_CFG.on && V6_LAYER_CFG.mid && V6_LAYER_CFG.mid.final){   // v6.0-alpha.3.5 前 400 每件中層保底
         const have = new Set(finalCands), cnt = {};
         finalCands.forEach(c => { if(c.parts.mid) cnt[c.parts.mid.id] = (cnt[c.parts.mid.id] || 0) + 1; });
@@ -15870,7 +15856,7 @@
   let compatStyle = null;
   const outfitSecOpen = new Set();   // 搭配設定裡展開中的區塊（重畫時保留）
   // 版本標記：確認手機上開的是不是最新版（每次改版更新）
-  const APP_VERSION = '2026-12-22 v6.0-alpha.5.2（意圖補充＋骨架去重＋褲子保底＋輪廓保底＋跨頁降權＋個人保暖與自動前襟＋疊穿公平性＋高溫外層需求＋實際可見配色＋色彩關係＋鞋款上限）';
+  const APP_VERSION = '2026-12-22 v6.0-alpha.4.4（意圖補充＋骨架去重＋褲子保底＋輪廓保底＋跨頁降權＋個人保暖與自動前襟＋疊穿公平性＋高溫外層需求＋實際可見配色＋色彩關係）';
   const ACCENT_MODE_INFO = {
     free: { label: '自由搭配', desc: '不限制次數，配色檢查通過就可以用（預設）' },
     none: { label: '不使用亮色點綴', desc: '內搭、襪子、帽子、包包只用黑白灰或呼應這套已有的顏色' },
@@ -18852,8 +18838,6 @@
       ${btn('v6WarmToggle', V6_WARM_CFG.on ? '改成 A：alpha.3.1 原本保暖判斷' : '改成 B：alpha.3.4 保暖模型＋自動前襟')}
       <br><b>疊穿候選公平性與穿著角色一致性（alpha.3.5 研究開關，和上面幾個無關）</b>：目前 <b>${V6_LAYER_CFG.on ? '有' : '沒有'}</b>使用（B：外套類型單品擔任中層時依結構判斷是否扣分、襯衫中層比照可敞開判斷、每件有合法搭配的中層在疊穿階段留 4 組／前 400 留 2 組／預排前 300 留 2 組；只保障候選參與，不加分；關閉＝A：alpha.3.4）。切換後請重新按「幫我搭」。<br>
       ${btn('v6LayerToggle', V6_LAYER_CFG.on ? '改成 A：alpha.3.4 原本疊穿候選' : '改成 B：alpha.3.5 疊穿公平性')}
-      <br><b>同一組衣服的鞋款上限（alpha.5.2 研究開關，和其他幾個無關）</b>：目前 <b>${V6_DIV_CFG.on ? '有' : '沒有'}</b>使用（B：同一組衣服最多先留 3 種鞋，讓更多不同的衣服組合進入推薦；候選不足時才補回其他鞋）。
-      ${btn('v6DivToggle', V6_DIV_CFG.on ? '改成 A：alpha.4.4 原本候選' : '改成 B：alpha.5.2 鞋款上限')}
       <br><b>實際可見配色（alpha.4.1 研究開關，和上面幾個無關）</b>：目前 <b>${V6_VISC_CFG.on ? '有' : '沒有'}</b>使用（B：配色面積依各層實際可見程度重新分配，完全看不到的層不算配色與主角，露出一點點的有彩色保留為局部點綴；關閉＝A：alpha.3.7 原本配色）。不改評分權重。
       ${btn('v6FocToggle', V6_FOC_CFG.c1 ? '改成 A：alpha.4.1 收尾（無造型作用）' : '改成 B：造型作用＋主角／露層同步')}
       ${btn('v6ColToggle', V6_COL_CFG.b ? '改成 A：alpha.4.2（無色彩關係）' : '改成 B：alpha.4.4 色彩關係＋焦點競爭')}
@@ -18938,7 +18922,6 @@
   function v6IntentBind(box, rerender){
     const tx = box.querySelector('#v6XpageToggle'); if(tx) tx.addEventListener('click', () => { V6_XPAGE_CFG.on = !V6_XPAGE_CFG.on; try{ sessionStorage.setItem('v6XpageOff', V6_XPAGE_CFG.on ? '0' : '1'); }catch(e){} exploreState = null; rerender(); });
     const tl = box.querySelector('#v6LayerToggle'); if(tl) tl.addEventListener('click', () => { V6_LAYER_CFG.on = !V6_LAYER_CFG.on; try{ sessionStorage.setItem('v6LayerOff', V6_LAYER_CFG.on ? '0' : '1'); }catch(e){} exploreState = null; rerender(); });
-    const tdv = box.querySelector('#v6DivToggle'); if(tdv) tdv.addEventListener('click', () => { V6_DIV_CFG.on = !V6_DIV_CFG.on; try{ sessionStorage.setItem('v6DivOff', V6_DIV_CFG.on ? '0' : '1'); }catch(e){} dataVersion++; exploreState = null; rerender(); });
     const tcl = box.querySelector('#v6ColToggle'); if(tcl) tcl.addEventListener('click', () => { const on = !V6_COL_CFG.b; V6_COL_CFG.b = V6_COL_CFG.c0 = V6_COL_CFG.comp = on; try{ sessionStorage.setItem('v6ColOff', on ? '0' : '1'); }catch(e){} dataVersion++; exploreState = null; rerender(); });
     const tfc = box.querySelector('#v6FocToggle'); if(tfc) tfc.addEventListener('click', () => { const on = !V6_FOC_CFG.c1; V6_FOC_CFG.b = V6_FOC_CFG.c1 = V6_FOC_CFG.c2 = on; RVS_CACHE.clear(); try{ sessionStorage.setItem('v6FocOff', on ? '' : 'all'); }catch(e){} dataVersion++; exploreState = null; rerender(); });
     const tv = box.querySelector('#v6VisToggle'); if(tv) tv.addEventListener('click', () => { V6_VISC_CFG.on = !V6_VISC_CFG.on; VISC_CACHE.clear(); try{ sessionStorage.setItem('v6VisOff', V6_VISC_CFG.on ? '0' : '1'); }catch(e){} dataVersion++; exploreState = null; rerender(); });
