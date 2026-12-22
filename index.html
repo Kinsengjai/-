@@ -18424,7 +18424,7 @@
   }
   function pfCard(e, pre){
     const r = pre || pfProfileOfEntry(e);
-    const head = e._case ? `<b>${pfEsc(e._case)}</b> <span style="opacity:.55;font-size:11px;">研究情境（真實單品＋假設穿法）${e._miss ? `・缺 ${e._miss} 件找不到` : ''}</span>` : `<b>${pfEsc(e.date)}</b> ${'★'.repeat(e.rating || 0)} <span style="opacity:.6;font-size:12px;">${pfEsc(e.temp)}°C${e.note ? '・' + pfEsc(e.note).slice(0, 40) : ''}</span>`;
+    const head = e._case ? `<b>${pfEsc(e._case)}</b> <span style="opacity:.55;font-size:11px;">${e._rec ? '目前條件抽出的搭配' : '研究情境（真實單品＋假設穿法）'}${e._miss ? `・缺 ${e._miss} 件找不到` : ''}</span>` : `<b>${pfEsc(e.date)}</b> ${'★'.repeat(e.rating || 0)} <span style="opacity:.6;font-size:12px;">${pfEsc(e.temp)}°C${e.note ? '・' + pfEsc(e.note).slice(0, 40) : ''}</span>`;
     if(r.na) return `<div class="pfCard" style="background:#fff;border-radius:10px;padding:10px;margin:10px 0;">${head}<p style="color:var(--rust);font-size:12px;">${pfEsc(r.na)}</p></div>`;
     const { parts, s, p } = r;
     const fig = (() => { try{ return wearFigureSvg(e, 80, 144); }catch(err){ return ''; } })();
@@ -18468,11 +18468,12 @@
     box.innerHTML = `<div style="max-width:720px;margin:0 auto;">
       <div style="display:flex;justify-content:space-between;align-items:center;"><b style="font-size:16px;">造型剖面研究頁（v6.0-alpha.2）</b><button id="v6ProfileClose" type="button" class="btn-press" style="padding:8px 14px;border-radius:8px;background:var(--ink);color:var(--paper);">關閉</button></div>
       <p style="font-size:12px;opacity:.75;line-height:1.6;margin-top:6px;">只描述系統怎麼理解每一套穿搭，不評分、不改推薦，也不會改你的紀錄。來源標示：${legend}。面積與可見程度都是估算。</p>
-      <div style="display:flex;gap:6px;margin-top:8px;"><button type="button" data-v6tab="logs" class="v6tab btn-press" style="padding:6px 10px;border-radius:14px;border:1px solid var(--ink);font-size:12px;">我的穿搭紀錄（${logs.length}）</button><button type="button" data-v6tab="cases" class="v6tab btn-press" style="padding:6px 10px;border-radius:14px;border:1px solid var(--ink);font-size:12px;">代表案例</button><button type="button" data-v6tab="intent" class="v6tab btn-press" style="padding:6px 10px;border-radius:14px;border:1px solid var(--ink);font-size:12px;">意圖補充 A／B</button></div>
+      <div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;"><button type="button" data-v6tab="rec" class="v6tab btn-press" style="padding:6px 10px;border-radius:14px;border:1px solid var(--ink);font-size:12px;">抽 15 套看剖面</button><button type="button" data-v6tab="logs" class="v6tab btn-press" style="padding:6px 10px;border-radius:14px;border:1px solid var(--ink);font-size:12px;">我的穿搭紀錄（${logs.length}）</button><button type="button" data-v6tab="cases" class="v6tab btn-press" style="padding:6px 10px;border-radius:14px;border:1px solid var(--ink);font-size:12px;">代表案例</button><button type="button" data-v6tab="intent" class="v6tab btn-press" style="padding:6px 10px;border-radius:14px;border:1px solid var(--ink);font-size:12px;">意圖補充 A／B</button></div>
       <div id="v6ProfileList"></div></div>`;
     const list = box.querySelector('#v6ProfileList');
     const show = tab => {
       box.querySelectorAll('.v6tab').forEach(b => { b.style.background = b.dataset.v6tab === tab ? 'var(--ink)' : ''; b.style.color = b.dataset.v6tab === tab ? 'var(--paper)' : ''; });
+      if(tab === 'rec'){ list.innerHTML = v6RecPanel(); v6RecBind(list, () => show('rec')); return; }
       if(tab === 'intent'){ list.innerHTML = v6IntentPanel(); v6IntentBind(list, () => show('intent')); return; }
       const src = tab === 'cases' ? pfCases() : logs;
       list.innerHTML = src.map(e => { try{ return pfCard(e); }catch(err){ return `<div class="pfCard" style="background:#fff;border-radius:10px;padding:10px;margin:10px 0;color:var(--rust);font-size:12px;">${pfEsc(e._case || e.date)}：剖面建立失敗（${pfEsc(err && err.message)}）</div>`; } }).join('');
@@ -18766,6 +18767,55 @@
       h += adds.slice(0, 12).map(({ o, zi }) => { try{ const e = Object.assign(outfitFigureEntry(o), { _case: `意圖：${o._intentLabel}・第 ${zi + 1} 區` }); return pfCard(e, { parts: o.parts, s: o.s, p: v6ProfileOf(o) }); }catch(err){ return ''; } }).join('');
     }
     return h;
+  }
+  // ---- 研究頁「抽 15 套看剖面」（alpha.4.2 驗收用；只讀，只存在記憶體）：沿用目前搭配條件（鎖定／風格／天氣），溫度可另填；生成與抽選走和「幫我搭」相同的函式，不寫任何資料、不影響「幫我搭」的結果 ----
+  let v6RecLast = null;
+  function v6RecRun(low, high){
+    const st = JSON.parse(JSON.stringify(outfitState));
+    st.temp = low; st.tempHigh = Math.max(low, high);
+    const res = generateOutfits(JSON.parse(JSON.stringify(st)), 9, null, { job: true, preTop: EXPLORE_CFG.cap });
+    if(!res.job) return { st, err: '這個條件生成不出搭配（' + ((res.conflicts || []).join('、') || '沒有合格組合') + '）' };
+    for(let i = 0; i < res.job.n; i++) res.job.step(i);
+    const ex = exploreBuild(res, st);
+    if(V6_INTENT_CFG.on){ try{ v6IntentRunSync(ex, st); }catch(e){} }
+    const list = [];
+    while(list.length < 15){ const page = exploreDraw(ex); if(!page.length) break; list.push(...page); }
+    return { st, list: list.slice(0, 15), relaxed: ex.mode === 'relaxed' };
+  }
+  function v6RecPanel(){
+    const R = v6RecLast;
+    const low = R ? R.st.temp : outfitState.temp, high = R ? R.st.tempHigh : (typeof outfitState.tempHigh === 'number' ? outfitState.tempHigh : outfitState.temp);
+    const inp = (id, v) => `<input id="${id}" type="number" inputmode="numeric" step="1" value="${v}" style="width:72px;padding:8px;border-radius:8px;border:1px solid var(--ink);font-size:16px;background:#fff;color:var(--ink);-webkit-text-fill-color:var(--ink);">`;
+    const locks = (outfitState.locked || []).map(id => { const it = wardrobe.find(w => w.id === id); return pfEsc(((it && it.name) || id).split(' - ').pop().slice(0, 16)); });
+    let h = `<div style="background:#fff;border-radius:10px;padding:10px;margin:10px 0;font-size:12px;line-height:1.8;">
+      最低溫 ${inp('v6RecLow', low)} 最高溫 ${inp('v6RecHigh', high)} °C<br>
+      <button id="v6RecRun" type="button" class="btn-press" style="padding:10px 16px;border-radius:8px;border:1px solid var(--ink);font-size:13px;margin-top:4px;">抽 15 套看剖面</button><br>
+      <span style="opacity:.7;">其他條件沿用「幫我搭」目前的設定${locks.length ? `（鎖定：${locks.join('、')}）` : '（沒有鎖定單品）'}。再按一次會重抽。只在這頁顯示，不寫任何資料。</span></div>`;
+    if(!R) return h;
+    if(R.err) return h + `<div style="color:var(--rust);font-size:12px;">${pfEsc(R.err)}</div>`;
+    h += `<div style="font-size:12px;margin:6px 2px;">${R.st.temp}～${R.st.tempHigh}°C・共 ${R.list.length} 套${R.relaxed ? '・放寬天氣條件' : ''}</div>`;
+    return h + R.list.map((o, i) => { try{
+      const e = Object.assign(outfitFigureEntry(o), { temp: R.st.temp, _case: `第 ${i + 1} 套`, _rec: true });
+      const p = v6ProfileOf(o);
+      const fx = p && p.color && p.color.effects || [];
+      const items = ['outer', 'mid', 'base', 'inner', 'bottom', 'shoes'].filter(r => o.parts[r]).map(r => { const it = o.parts[r]; const f = it._front ? (isHalfFront(it) ? HALF_FRONT_LABEL[it._front] : FRONT_LABEL[it._front]) : ''; return `<div><span style="opacity:.55;">${PF_ROLE_LABEL[r]}</span> ${pfEsc(it.name || '')}${f ? `・${f}` : ''}</div>`; }).join('');
+      let fig = ''; try{ fig = wearFigureSvg(e, 80, 144); }catch(err){}
+      return `<div style="background:#fff;border-radius:10px;padding:10px;margin:10px 0;font-size:12px;line-height:1.6;">
+        <b>第 ${i + 1} 套</b><span style="float:right;font-size:11px;opacity:.6;">引擎分 ${Math.round(o.total * 10) / 10}</span>
+        <div style="display:flex;gap:8px;margin-top:4px;"><div style="flex-shrink:0;width:80px;">${fig}</div><div>${items}</div></div>
+        <div style="margin-top:4px;"><b>造型作用</b>：${fx.length ? fx.map(pfEsc).join('；') : '<span style="opacity:.6;">沒有明確作用（不顯示描述）</span>'}</div>
+        <details style="margin-top:4px;"><summary style="padding:6px 0;">完整剖面</summary>${pfCard(e, { parts: o.parts, s: o.s, p })}</details></div>`;
+    }catch(err){ return `<div style="color:var(--rust);font-size:12px;">第 ${i + 1} 套無法顯示：${pfEsc(err.message || String(err))}</div>`; } }).join('');
+  }
+  function v6RecBind(box, rerender){
+    const b = box.querySelector('#v6RecRun'); if(!b) return;
+    b.addEventListener('click', () => {
+      const lo = Number(box.querySelector('#v6RecLow').value), hiRaw = box.querySelector('#v6RecHigh').value;
+      if(box.querySelector('#v6RecLow').value === '' || !isFinite(lo)){ showToast('請填最低溫'); return; }
+      const hi = hiRaw === '' || !isFinite(Number(hiRaw)) ? lo : Number(hiRaw);
+      b.textContent = '抽選中…（約數秒）'; b.disabled = true;
+      setTimeout(() => { try{ v6RecLast = v6RecRun(lo, hi); }catch(err){ v6RecLast = { st: { ...outfitState, temp: lo, tempHigh: hi }, err: '抽選失敗：' + ((err && err.message) || err) }; } rerender(); }, 30);
+    });
   }
   function v6IntentBind(box, rerender){
     const tx = box.querySelector('#v6XpageToggle'); if(tx) tx.addEventListener('click', () => { V6_XPAGE_CFG.on = !V6_XPAGE_CFG.on; try{ sessionStorage.setItem('v6XpageOff', V6_XPAGE_CFG.on ? '0' : '1'); }catch(e){} exploreState = null; rerender(); });
