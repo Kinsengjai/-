@@ -18509,7 +18509,6 @@
       { n: '軍綠外套＋灰鞋', p: { base: 'w92tf', outer: 'ex7qv', bottom: '4m5vh', shoes: 'sqdlw' }, fr: { ex7qv: 'O' } }, { n: '軍綠外套＋寶藍鞋', p: { base: 'w92tf', outer: 'ex7qv', bottom: '4m5vh', shoes: 'e87w6' }, fr: { ex7qv: 'O' } } ] },
   ];
   const V6K_RATE = { A: '自然', B: '可以接受', C: '偏雜／搶焦點', S: '不確定' };
-  const V6K_GRAY = { gray: '就是深灰，沒有綠味', green: '真的偏橄欖綠', s: '不確定' };
   const v6kLoad = () => { try{ const d = JSON.parse(localStorage.getItem(V6K_KEY) || 'null'); return d && d.r ? d : { v: 1, r: {} }; }catch(e){ return { v: 1, r: {} }; } };
   const v6kSave = d => { try{ localStorage.setItem(V6K_KEY, JSON.stringify(d)); return true; }catch(e){ return false; } };
   // 組出小人圖資料；換色只在畫圖的同步過程中暫時替換記憶體裡的顏色，畫完立刻還原，不會存檔
@@ -18540,14 +18539,12 @@
       box.innerHTML = `<div style="max-width:720px;margin:0 auto;"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px;"><b style="font-size:16px;">配色並排確認（v6.0-alpha.4.3 研究）</b>${B('id="v6kClose"', '關閉')}</div>
         <p style="font-size:12px;opacity:.75;line-height:1.6;margin-top:6px;">只看顏色，不看保暖和場合。同一組並排比較，每套選一個。圖上的顏色是衣櫃色名的代表色，和實際布料會有落差。答案只留在這支手機，不影響推薦和衣櫃。</p>
         ${miss ? `<p style="font-size:12px;color:var(--rust);">有 ${miss} 套在衣櫃裡找不到單品，請先在這個網址匯入最新備份。</p>` : ''}${body}
-        <section style="margin-top:18px;background:#fff;border-radius:10px;padding:10px;"><b style="font-size:14px;">你的「碳灰」單品，實際看起來是？</b><p style="font-size:12px;opacity:.75;margin:2px 0 8px;">目前的代表色 <span style="display:inline-block;width:14px;height:14px;border-radius:4px;vertical-align:-2px;background:${colorHexOf('碳灰') || '#ccc'};"></span> 帶一點橄欖綠，想確認和實物是否相符。</p>
-          <div style="display:flex;gap:6px;flex-wrap:wrap;">${Object.entries(V6K_GRAY).map(([a, t]) => B(`data-k="gray" data-r="${a}"`, t, (d.r.gray || {}).r === a)).join('')}</div></section>
         <div style="background:#fff;border-radius:10px;padding:10px;margin-top:12px;font-size:13px;">已選 ${done}／${all.length} 套<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px;">${B('id="v6kCopy"', '複製結果')}${B('id="v6kSaveF"', '下載結果')}</div>
           <div id="v6kMsg" role="status" style="font-size:12px;margin-top:6px;color:var(--rust);"></div><textarea id="v6kOut" readonly aria-label="結果文字" style="display:none;width:100%;height:120px;margin-top:6px;font-size:12px;"></textarea></div></div>`;
       const msg = t => { box.querySelector('#v6kMsg').textContent = t; };
       box.querySelector('#v6kClose').onclick = () => { box.remove(); if(location.hash === '#v6color') history.replaceState(null, '', location.pathname + location.search); };
       box.querySelectorAll('[data-k]').forEach(b => b.onclick = () => { const x = v6kLoad(), k = b.dataset.k, r = b.dataset.r; x.r[k] = { r: (x.r[k] || {}).r === r ? null : r, at: new Date().toISOString() }; const ok = v6kSave(x), y = box.scrollTop; render(); box.scrollTop = y; if(!ok) box.querySelector('#v6kMsg').textContent = '儲存失敗（手機儲存空間可能不足）'; });
-      const text = () => { const x = v6kLoad().r; return ['配色並排確認結果（v6.0-alpha.4.3）', ...V6K_GROUPS.flatMap(g => [`【${g.id}】${g.t}`, ...g.s.map((s, i) => { const r = (x[g.id + '-' + (i + 1)] || {}).r; return `${i + 1}. ${s.n}：${r ? V6K_RATE[r] : '未選'}`; })]), `碳灰：${V6K_GRAY[(x.gray || {}).r] || '未選'}`].join('\n'); };
+      const text = () => { const x = v6kLoad().r; return ['配色並排確認結果（v6.0-alpha.4.3）', ...V6K_GROUPS.flatMap(g => [`【${g.id}】${g.t}`, ...g.s.map((s, i) => { const r = (x[g.id + '-' + (i + 1)] || {}).r; return `${i + 1}. ${s.n}：${r ? V6K_RATE[r] : '未選'}`; })])].join('\n'); };
       box.querySelector('#v6kCopy').onclick = () => { const t = box.querySelector('#v6kOut'); t.style.display = ''; t.value = text(); t.select(); (navigator.clipboard ? navigator.clipboard.writeText(t.value) : Promise.reject()).then(() => msg('已複製，直接貼給我就可以')).catch(() => msg('已選取下方文字，請手動複製')); };
       box.querySelector('#v6kSaveF').onclick = () => { try{ const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text()], { type: 'text/plain' })); a.download = '配色並排確認結果.txt'; document.body.appendChild(a); a.click(); a.remove(); }catch(e){ msg('下載失敗，請改用「複製結果」'); } };
     };
