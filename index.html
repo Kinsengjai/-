@@ -15860,7 +15860,7 @@
   let compatStyle = null;
   const outfitSecOpen = new Set();   // 搭配設定裡展開中的區塊（重畫時保留）
   // 版本標記：確認手機上開的是不是最新版（每次改版更新）
-  const APP_VERSION = '2026-12-23 v6.0-alpha.5.3（意圖補充＋骨架去重＋褲子保底＋輪廓保底＋跨頁降權＋個人保暖與自動前襟＋疊穿公平性＋高溫外層需求＋實際可見配色＋色彩關係＋手臂覆蓋）';
+  const APP_VERSION = '2026-12-23 v6.0-alpha.5.4（意圖補充＋骨架去重＋褲子保底＋輪廓保底＋跨頁降權＋個人保暖與自動前襟＋疊穿公平性＋高溫外層需求＋實際可見配色＋色彩關係＋手臂覆蓋＋體感校準）';
   const ACCENT_MODE_INFO = {
     free: { label: '自由搭配', desc: '不限制次數，配色檢查通過就可以用（預設）' },
     none: { label: '不使用亮色點綴', desc: '內搭、襪子、帽子、包包只用黑白灰或呼應這套已有的顏色' },
@@ -18634,9 +18634,9 @@
   // 內搭／上衣／中層／外層任一件是長袖＝手臂有遮；袖型判斷不出來＝不判定（不罰）。前襟決策、天氣資格、天氣分都讀這一份。
   // 沒遮時：低於 20°C 每低 1°C 有效保暖 −0.6（最多 −3），取代原本的短袖 ×0.8；只影響偏冷方向，不抵銷過熱。
   // 嚴格資格另外擋：① 沒有中層／外層（只有短袖，或短袖＋短袖內搭）② 16°C 以下，只靠背心加暖。使用者「接受放寬」後仍可看到。
-  // 溫差日例外：最低 ≥17°C、最高 ≥23°C、溫差 ≥5°C 三項同時成立時不套用（例如 17～27、18～23、18～28°C）；12～25、16～25°C 照早晚低溫判斷。
+  // 溫差日例外：最低 ≥17°C 且最高 ≥23°C 時不套用（例如 17～27、18～23、19～23、18～28°C）；12～25、16～25°C 照早晚低溫判斷。
   // 推薦時等內搭都配好（v6armFin）才判斷，候選前段完全照舊。
-  const V6_ARM_CFG = { on: true, T0: 20, k: 0.6, cap: 3, vestT: 16, dayLow: 17, dayHigh: 23, dayRange: 5 };
+  const V6_ARM_CFG = { on: true, T0: 20, k: 0.6, cap: 3, vestT: 16, dayLow: 17, dayHigh: 23 };
   try{ if(sessionStorage.getItem('v6ArmOff') === '1') V6_ARM_CFG.on = false; }catch(e){}
   function v6aSleeve(it){   // 'L' 長袖／'S' 短袖或無袖／null 資料不足
     if(isLongSleeve(it)) return 'L';
@@ -18654,7 +18654,7 @@
     const c = V6_ARM_CFG;
     if(!c.on || !w || !parts.base || !(w.temp < c.T0)) return null;
     if(w.v6auto && !w.v6armFin) return null;   // 推薦流程：內搭還沒配好，先不判斷
-    if(w.low >= c.dayLow && w.high >= c.dayHigh && w.high - w.low >= c.dayRange) return null;
+    if(w.low >= c.dayLow && w.high >= c.dayHigh) return null;
     if(!v6aBare([parts.inner, parts.base, parts.mid, parts.outer])) return null;
     return { T: w.temp, gap: Math.min(c.cap, (c.T0 - w.temp) * c.k) };
   }
@@ -18835,6 +18835,50 @@
     ctx.w.v6lock = new Set(state.locked || []);
     ctx.w.v6thick = (bottoms || []).filter(it => categoriesOf(it).includes('長褲') && itemWarmth(it) >= 3).length;
   }
+  // ==================== v6.0-alpha.5.4 體感校準（兩個獨立研究開關；都關閉＝alpha.5.3） ====================
+  // mid：短袖穿在長袖中層／外層裡面時，只在「偏熱」方向把短袖的保暖折減（偏冷方向的 ×0.8、手臂規則不動，不重複套用）。18→20°C 漸進回到原值。
+  // hi ：高溫薄短袖不再算偏冷（24→26°C 漸進）；≥30°C 單穿 ≥3 級短袖提示稍悶。兩者只影響天氣評分與提示，不改推薦資格（太熱／太冷的界線不變）。
+  // 只用現有的袖型與保暖度；袖型不明（資料不足）不折減。溫差日的早晚／中午判斷，mid 不套用。
+  const V6_HEAT_CFG = { mid: true, shortK: 0.4, midT: [18, 20], hi: true, coldT: [24, 26], heavyT: 30 };
+  try{ if(sessionStorage.getItem('v6HeatMidOff') === '1') V6_HEAT_CFG.mid = false; if(sessionStorage.getItem('v6HeatHiOff') === '1') V6_HEAT_CFG.hi = false; }catch(e){}
+  function v6hShort(parts, w){   // 偏熱方向要扣掉的保暖值
+    const c = V6_HEAT_CFG, b = parts.base;
+    if(!c.mid || !b || w.split || w.temp >= c.midT[1] || v6aSleeve(b) !== 'S' || ![parts.mid, parts.outer].some(it => it && isLongSleeve(it))) return 0;
+    return itemWarmth(b) * (1 - c.shortK) * Math.min(1, (c.midT[1] - w.temp) / (c.midT[1] - c.midT[0]));
+  }
+  const V6H_ORIG_FIT = weatherFit;
+  weatherFit = function(parts0, w, explain){
+    const r0 = V6H_ORIG_FIT(parts0, w, explain), c = V6_HEAT_CFG;
+    if(!parts0.base || !(c.mid || c.hi)) return r0;
+    let r = r0;
+    const T = w.temp, tg = r0.target, cut = v6hShort(parts0, w);
+    if(cut > 0){
+      const p = v6wDecide(parts0, w), d = r0.upper + hotLayerLoad(p, w) - tg, thr = T < 16 ? V6_WARM_CFG.hotSoft : 1, k = 0.12;   // 與 weatherFit 原式相同（這裡 T < 20）
+      const cold = T < V6_WARM_CFG.effMaxT && v6wEff(p, T, w).eff - targetWarmth(T) < -1;
+      const hot = x => !cold && x > thr ? Math.min(0.6, 0.1 + (x - thr) * k) : 0;
+      const a = hot(d), b = hot(d - cut);
+      if(a !== b){
+        r = { ...r, score: Math.max(0, Math.min(1, r.score + a - b)) };
+        if(explain){
+          const isHot = t => /^上身保暖/.test(t) && /可能偏熱/.test(t);
+          r.warn = b > 0 ? r.warn.map(t => isHot(t) ? `上身保暖 ${r1(r0.upper)}（短袖在內層，偏熱以 ${r1(r0.upper - cut)} 計），${T}°C 約需要 ${r1(tg)}，可能偏熱` : t) : r.warn.filter(t => !isHot(t));
+          if(!(b > 0)) r.good = [...r.good, `上身保暖 ${r1(r0.upper)}，短袖在內層，不算偏熱`];
+        }
+      }
+    }
+    if(c.hi && v6aSleeve(parts0.base) === 'S'){
+      const f = Math.max(0, Math.min(1, (T - c.coldT[0]) / (c.coldT[1] - c.coldT[0]))), d = r0.upper + hotLayerLoad(parts0, w) - tg;
+      if(f > 0 && d < -1){   // 高溫薄短袖：不算偏冷
+        r = { ...r, score: Math.max(0, Math.min(1, r.score + f * Math.min(0.6, 0.1 + (-d - 1) * 0.15))) };
+        if(explain && f >= 1){ r.warn = r.warn.filter(t => !(/上身保暖/.test(t) && /可能偏冷/.test(t) && !/^中午/.test(t))); r.good = [...r.good, `上衣輕薄，適合 ${T}°C`]; }
+      }
+      const H = w.split ? w.high : T;
+      if(H >= c.heavyT && !parts0.mid && !parts0.outer && itemWarmth(parts0.base) >= 3){
+        if(explain) r = { ...r, warn: [...r.warn, `${H}°C 穿較厚的短袖可能稍悶`] };
+      }
+    }
+    return r;
+  };
   // ==================== v6.0-alpha.3.7 高溫外層穿著需求（研究開關，預設開啟）====================
   // 習慣：一般大熱天不穿外套（再薄也不穿）；大太陽才穿抗UV輕薄外套，下雨才穿防水／防潑水外套。
   // 規則：推薦情境、最低溫 ≥ 26°C，沒勾日曬強也沒下雨時，外層（和外套類型單品當中層）不進候選；
@@ -18903,8 +18947,12 @@
       ${btn('v6FocToggle', V6_FOC_CFG.c1 ? '改成 A：alpha.4.1 收尾（無造型作用）' : '改成 B：造型作用＋主角／露層同步')}
       ${btn('v6ColToggle', V6_COL_CFG.b ? '改成 A：alpha.4.2（無色彩關係）' : '改成 B：alpha.4.4 色彩關係＋焦點競爭')}
       ${btn('v6VisToggle', V6_VISC_CFG.on ? '改成 A：配色照 alpha.3.7' : '改成 B：實際可見配色')}
-      <br><b>手臂覆蓋（alpha.5.3 研究開關，和其他幾個無關）</b>：目前 <b>${V6_ARM_CFG.on ? '有' : '沒有'}</b>使用（B：低於 20°C 手臂沒遮時逐步要求更暖，短袖單穿、16°C 以下短袖＋背心不進一般推薦；最低 ≥17、最高 ≥23 且溫差 ≥5°C 不受限。關閉＝A：alpha.4.4 原本保暖判斷）。
+      <br><b>手臂覆蓋（alpha.5.3 研究開關，和其他幾個無關）</b>：目前 <b>${V6_ARM_CFG.on ? '有' : '沒有'}</b>使用（B：低於 20°C 手臂沒遮時逐步要求更暖，短袖單穿、16°C 以下短袖＋背心不進一般推薦；最低 ≥17 且最高 ≥23°C 不受限。關閉＝A：alpha.4.4 原本保暖判斷）。
       ${btn('v6ArmToggle', V6_ARM_CFG.on ? '改成 A：alpha.4.4 原本保暖判斷' : '改成 B：alpha.5.3 手臂覆蓋')}
+      <br><b>短袖當內層的偏熱（alpha.5.4 研究開關，和其他幾個無關）</b>：目前 <b>${V6_HEAT_CFG.mid ? '有' : '沒有'}</b>使用（B：短袖穿在長袖中層或外層裡面時，偏熱只算短袖保暖的四成，18～20°C 逐步回到原本；溫差日不套用。關閉＝A：alpha.5.3）。
+      ${btn('v6HeatMidToggle', V6_HEAT_CFG.mid ? '改成 A：短袖內層照原本計算' : '改成 B：短袖內層偏熱折減')}
+      <br><b>高溫短袖（alpha.5.4 研究開關，和其他幾個無關）</b>：目前 <b>${V6_HEAT_CFG.hi ? '有' : '沒有'}</b>使用（B：24°C 起薄短袖逐步不再算偏冷；30°C 以上單穿較厚短袖只提示可能稍悶，不扣分。關閉＝A：alpha.5.3）。
+      ${btn('v6HeatHiToggle', V6_HEAT_CFG.hi ? '改成 A：高溫照原本判斷' : '改成 B：高溫短袖校準')}
       <br><b>高溫外層穿著需求（alpha.3.7 研究開關，和上面幾個無關）</b>：目前 <b>${V6_HOTOUT_CFG.on ? '有' : '沒有'}</b>使用（B：最低溫 ≥ 26°C 且沒勾日曬強、沒下雨時不推薦外套；日曬強需抗UV、下雨需防水或防潑水；鎖定或指定要外層不受限。關閉＝A：alpha.3.5 原本行為）。不改保暖值與評分。
       ${btn('v6HotOutToggle', V6_HOTOUT_CFG.on ? '改成 A：高溫外套照原本推薦' : '改成 B：高溫外層要有穿著需求')}
       ${v6IntentLast && v6IntentLast.err ? `<div style="color:var(--rust);">${pfEsc(v6IntentLast.err)}</div>` : ''}
@@ -18989,6 +19037,7 @@
     const tfc = box.querySelector('#v6FocToggle'); if(tfc) tfc.addEventListener('click', () => { const on = !V6_FOC_CFG.c1; V6_FOC_CFG.b = V6_FOC_CFG.c1 = V6_FOC_CFG.c2 = on; RVS_CACHE.clear(); try{ sessionStorage.setItem('v6FocOff', on ? '' : 'all'); }catch(e){} dataVersion++; exploreState = null; rerender(); });
     const tv = box.querySelector('#v6VisToggle'); if(tv) tv.addEventListener('click', () => { V6_VISC_CFG.on = !V6_VISC_CFG.on; VISC_CACHE.clear(); try{ sessionStorage.setItem('v6VisOff', V6_VISC_CFG.on ? '0' : '1'); }catch(e){} dataVersion++; exploreState = null; rerender(); });
     const ta = box.querySelector('#v6ArmToggle'); if(ta) ta.addEventListener('click', () => { V6_ARM_CFG.on = !V6_ARM_CFG.on; V6W_MEMO.clear(); try{ sessionStorage.setItem('v6ArmOff', V6_ARM_CFG.on ? '0' : '1'); }catch(e){} dataVersion++; exploreState = null; rerender(); });
+    [['#v6HeatMidToggle', 'mid', 'v6HeatMidOff'], ['#v6HeatHiToggle', 'hi', 'v6HeatHiOff']].forEach(([q, k, key]) => { const t = box.querySelector(q); if(t) t.addEventListener('click', () => { V6_HEAT_CFG[k] = !V6_HEAT_CFG[k]; V6W_MEMO.clear(); try{ sessionStorage.setItem(key, V6_HEAT_CFG[k] ? '0' : '1'); }catch(e){} dataVersion++; exploreState = null; rerender(); }); });
     const th = box.querySelector('#v6HotOutToggle'); if(th) th.addEventListener('click', () => { V6_HOTOUT_CFG.on = !V6_HOTOUT_CFG.on; try{ sessionStorage.setItem('v6HotOutOff', V6_HOTOUT_CFG.on ? '0' : '1'); }catch(e){} exploreState = null; rerender(); });
     const tw = box.querySelector('#v6WarmToggle'); if(tw) tw.addEventListener('click', () => { V6_WARM_CFG.on = !V6_WARM_CFG.on; V6W_MEMO.clear(); v6wMemoSig = null; try{ sessionStorage.setItem('v6WarmOff', V6_WARM_CFG.on ? '0' : '1'); }catch(e){} exploreState = null; rerender(); });
     const tr = box.querySelector('#v6R1Toggle'); if(tr) tr.addEventListener('click', () => { V6_R1_CFG.on = !V6_R1_CFG.on; try{ sessionStorage.setItem('v6R1Off', V6_R1_CFG.on ? '0' : '1'); }catch(e){} exploreState = null; rerender(); });
