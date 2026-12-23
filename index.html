@@ -14935,6 +14935,7 @@
     const accUses = {}, innerUses = {}, sockUses = {};
     const buildFinal = (c, acc, pageUses) => {
       // v5.10 F：indep 時每一套用自己的空計數（配置品質不受其他候選用過什麼影響）；同頁的重複在最終挑選後另外處理
+      ctx.w.v6armFin = false;   // v6.0-alpha.5.3：內搭還沒配好前不判斷手臂覆蓋
       const U = pageUses || (CAND_CFG.indep ? { acc: {}, inner: {}, sock: {} } : { acc: accUses, inner: innerUses, sock: sockUses });
       let base = c.parts;
       // 經典變化：原本那套的帽子、包包、襪子還能用就沿用（換掉單品後變成多出來的亮色，且這套不能加亮色時不沿用）
@@ -14965,6 +14966,8 @@
         parts = { ...parts, socks: ps.it };
         U.sock[ps.it.id] = (U.sock[ps.it.id] || 0) + 1;
       }
+      ctx.w.v6armFin = true;   // v6.0-alpha.5.3：上身各層都確定了，手臂覆蓋開始生效
+      if(v6aGap(parts, ctx.w)){ const d = v6wDecide(parts, ctx.w); if(d !== parts){ parts = { ...d }; delete parts.__v6dec; } }   // 背心前襟用同一個判斷，卡片和評分一致
       let s = scoreOutfit(parts, ctx);
       if(s.co.harmony.status === 'fail'){
         const bad = new Set(s.co.harmony.issues.filter(x => x.sev === 'fail').flatMap(x => x.roles));
@@ -15636,6 +15639,7 @@
   function exploreClassify(o, ctx, lockedIds){
     const parts = o.parts;
     const hasLocked = Object.values(parts).some(it => lockedIds.has(it.id));
+    ctx.w.v6armFin = true;
     const wb = weatherBlock(parts, ctx.w, 1);   // 依實際穿著檢查標記，不看生成時用的容許度
     const wx = !wb ? 'strict' : hasLocked ? 'lockedWarn' : 'relaxed';
     let style = 'ok', offLocked = [], offOther = [];
@@ -15856,7 +15860,7 @@
   let compatStyle = null;
   const outfitSecOpen = new Set();   // 搭配設定裡展開中的區塊（重畫時保留）
   // 版本標記：確認手機上開的是不是最新版（每次改版更新）
-  const APP_VERSION = '2026-12-22 v6.0-alpha.4.4（意圖補充＋骨架去重＋褲子保底＋輪廓保底＋跨頁降權＋個人保暖與自動前襟＋疊穿公平性＋高溫外層需求＋實際可見配色＋色彩關係）';
+  const APP_VERSION = '2026-12-23 v6.0-alpha.5.3（意圖補充＋骨架去重＋褲子保底＋輪廓保底＋跨頁降權＋個人保暖與自動前襟＋疊穿公平性＋高溫外層需求＋實際可見配色＋色彩關係＋手臂覆蓋）';
   const ACCENT_MODE_INFO = {
     free: { label: '自由搭配', desc: '不限制次數，配色檢查通過就可以用（預設）' },
     none: { label: '不使用亮色點綴', desc: '內搭、襪子、帽子、包包只用黑白灰或呼應這套已有的顏色' },
@@ -18626,21 +18630,51 @@
   // H13_5：保暖度 ≥5 的長袖全開襟外層完全閉合
   const v6wWarmClosed = parts => !!(parts.outer && !parts.outer.virtual && isFrontOpenable(parts.outer) && frontOf(parts.outer) === 'C'
     && isLongSleeve(parts.outer) && itemWarmth(parts.outer) >= V6_WARM_CFG.warmCloseMinW);
-  // 有效上身保暖（只用在 <18°C 的偏冷方向）
-  function v6wEff(parts, T){
-    const c = V6_WARM_CFG;
+  // ==================== v6.0-alpha.5.3 手臂覆蓋（研究開關 v6ArmOff；關閉＝alpha.4.4）====================
+  // 內搭／上衣／中層／外層任一件是長袖＝手臂有遮；袖型判斷不出來＝不判定（不罰）。前襟決策、天氣資格、天氣分都讀這一份。
+  // 沒遮時：低於 20°C 每低 1°C 有效保暖 −0.6（最多 −3），取代原本的短袖 ×0.8；只影響偏冷方向，不抵銷過熱。
+  // 嚴格資格另外擋：① 沒有中層／外層（只有短袖，或短袖＋短袖內搭）② 16°C 以下，只靠背心加暖。使用者「接受放寬」後仍可看到。
+  // 早晚 ≥18°C 且中午 ≥24°C 的日子不套用（例如 18～28°C 可以短袖單穿）；12～25、16～25°C 照早晚低溫判斷。
+  // 推薦時等內搭都配好（v6armFin）才判斷，候選前段完全照舊。
+  const V6_ARM_CFG = { on: true, T0: 20, k: 0.6, cap: 3, vestT: 16, dayLow: 18, dayHigh: 24 };
+  try{ if(sessionStorage.getItem('v6ArmOff') === '1') V6_ARM_CFG.on = false; }catch(e){}
+  function v6aSleeve(it){   // 'L' 長袖／'S' 短袖或無袖／null 資料不足
+    if(isLongSleeve(it)) return 'L';
+    if(isSleevelessItem(it)) return 'S';
+    const cm = Number(sizeOf(it, 'sleeve')) || 0;
+    if(cm >= 45) return null;   // 品類像短袖但袖長是長袖：資料矛盾，不判定
+    return categoriesOf(it).includes('短袖Tee') || /短袖|s\/s\b|short.?sleeve/i.test((it.name || '') + ' ' + (it.notes || '')) || (cm > 0 && cm < 35) ? 'S' : null;
+  }
+  function v6aBare(layers){   // true＝確定手臂沒遮
+    const k = layers.filter(it => it && !it.virtual).map(v6aSleeve);
+    return k.length > 0 && k.every(x => x === 'S');
+  }
+  // 這套在早晚（整套全穿）手臂沒遮、又需要要求時，回傳 { gap, T }；其他情況 null
+  function v6aGap(parts, w){
+    const c = V6_ARM_CFG;
+    if(!c.on || !w || !parts.base || !(w.temp < c.T0)) return null;
+    if(w.v6auto && !w.v6armFin) return null;   // 推薦流程：內搭還沒配好，先不判斷
+    if(w.low >= c.dayLow && w.high >= c.dayHigh) return null;
+    if(!v6aBare([parts.inner, parts.base, parts.mid, parts.outer])) return null;
+    return { T: w.temp, gap: Math.min(c.cap, (c.T0 - w.temp) * c.k) };
+  }
+
+  // 有效上身保暖（只用在 <18°C 的偏冷方向；手臂沒遮時到 20°C）
+  function v6wEff(parts, T, w, noArm){
+    const c = V6_WARM_CFG, arm = noArm ? null : v6aGap(parts, w);
     const innerW = parts.inner ? itemWarmth(parts.inner) * 0.5 : 0;
     const raw = [parts.base, parts.mid, parts.outer].filter(Boolean).reduce((s, it) => s + itemWarmth(it), 0) + innerW;
-    if(!c.on || !(T < c.effMaxT)) return { eff: raw, raw, adj: [] };
+    if(!c.on || !(T < c.effMaxT)) return arm ? { eff: raw - arm.gap, raw, adj: [`手臂沒遮 −${v6wR1(arm.gap)}`] } : { eff: raw, raw, adj: [] };
     let e = innerW; const adj = [];
     const longMid = parts.mid && isLongSleeve(parts.mid), warmClosed = v6wWarmClosed(parts);
     for(const role of ['base', 'mid', 'outer']){
       const it = parts[role]; if(!it) continue;
       let v = itemWarmth(it);
       if(role !== 'base' && isFrontOpenable(it)){ const f = frontOf(it), k = c.front[f]; if(k !== 1) adj.push(`${role === 'outer' ? '外層' : '中層'}${FRONT_LABEL[f]}×${k}`); v *= k; }
-      if(role === 'base' && !isLongSleeve(it) && !longMid && (parts.outer || parts.mid) && !warmClosed){ v *= c.sleeve; adj.push(`短袖×${c.sleeve}`); }
+      if(role === 'base' && !isLongSleeve(it) && !longMid && (parts.outer || parts.mid) && !warmClosed && !arm){ v *= c.sleeve; adj.push(`短袖×${c.sleeve}`); }
       e += v;
     }
+    if(arm){ e -= arm.gap; adj.push(`手臂沒遮 −${v6wR1(arm.gap)}`); }
     return { eff: e, raw, adj };
   }
   // ---- F2：前襟決策（只決定還沒指定前襟的單品） ----
@@ -18656,7 +18690,7 @@
     if(!c.on || !w || !w.v6auto || !parts.base) return parts;
     const T = w.temp;
     if(!(T < c.effMaxT)) return parts;
-    const key = [parts.inner, parts.base, parts.mid, parts.outer].map(v6wPk).join('|') + '#' + [w.temp, w.low, w.high, w.wind ? 1 : 0, w.rain ? 1 : 0].join(',');
+    const key = [parts.inner, parts.base, parts.mid, parts.outer].map(v6wPk).join('|') + '#' + [w.temp, w.low, w.high, w.wind ? 1 : 0, w.rain ? 1 : 0].join(',') + (v6aGap(parts, w) ? 'A' : '');
     if(c.memo && V6W_MEMO.has(key)){
       const cb = V6W_MEMO.get(key); if(!cb) return parts;
       const p = { ...parts }; Object.entries(cb).forEach(([k, v]) => { const r = k.startsWith('h:') ? k.slice(2) : k; p[r] = itemFront(parts[r], v); }); return p;
@@ -18673,7 +18707,7 @@
     const tg = targetWarmth(T);
     const needNeck = !!(w.wind || T <= c.neckT);
     const windClose = !!(w.wind && T <= c.windCloseT && roles.includes('outer') && v6wStatesFor(parts.outer).includes('C'));
-    const e0 = v6wEff(parts, T);
+    const e0 = v6wEff(parts, T, w);
     if(!windClose && e0.eff - tg >= c.okDiff && (!needNeck || v6wNeckOf(parts))) return parts;   // 敞開已經夠：不動
     let combos = [{}];
     for(const r of roles){ const st = v6wStatesFor(parts[r]); const nx = []; combos.forEach(cb => st.forEach(s => nx.push({ ...cb, [r]: s }))); combos = nx; }
@@ -18685,7 +18719,7 @@
     const evals = combos.map(cb => {
       const p = { ...parts };
       Object.entries(cb).forEach(([k, v]) => { const r = k.startsWith('h:') ? k.slice(2) : k; p[r] = itemFront(parts[r], v); });
-      const e = v6wEff(p, T);
+      const e = v6wEff(p, T, w);
       return { cb, p, e, ok: e.eff - tg >= c.okDiff, neck: !!v6wNeckOf(p), wl: cost(cb) > 0 ? undefined : true };
     });
     // 扣上後疊穿不合理的穿法不考慮（只在輪到它時才檢查，結果和逐一先檢查相同）
@@ -18713,12 +18747,16 @@
     const parts = v6wDecide(parts0, w);
     const r = V6W_ORIG.weatherFit(parts, w, explain);
     const T = w.split ? w.low : w.temp;
-    if(!parts.base || !(T < c.effMaxT)) return r;
-    const e = v6wEff(parts, T), tg = targetWarmth(T), rawDiff = r.upper - r.target;
+    const arm = v6aGap(parts, w);
+    if(!parts.base || !(T < c.effMaxT)) return arm ? v6aFit(r, parts, w, T, explain) : v6aNoon(r, parts, w, explain);
+    const e = v6wEff(parts, T, w), tg = targetWarmth(T), rawDiff = r.upper - r.target;
     let pen = 0;
     const oldCold = rawDiff < -1 ? Math.min(0.6, 0.1 + (-rawDiff - 1) * 0.15) : 0;
     const d = e.eff - tg;
-    const newCold = d < -1 ? Math.min(0.6, 0.1 + (-d - 1) * 0.15) : 0;
+    let newCold = d < -1 ? Math.min(0.6, 0.1 + (-d - 1) * 0.15) : 0;
+    if(arm && !w.split && rawDiff > (T < 16 ? c.hotSoft : 1)){   // 軀幹原本就偏熱：手臂沒遮不抵銷偏熱，也不再疊一次偏冷扣分（只留提示）
+      const dA = v6wEff(parts, T, w, true).eff - tg; newCold = dA < -1 ? Math.min(0.6, 0.1 + (-dA - 1) * 0.15) : 0;
+    }
     pen += newCold - oldCold;
     let hotCleared = false;
     if(!w.split && rawDiff > 1){
@@ -18738,10 +18776,29 @@
       if(newCold > 0) out.warn.push(`有效保暖 ${v6wR1(e.eff)}（${e.adj.join('、') || '無修正'}），${T}°C 約需要 ${v6wR1(tg)}，可能偏冷`);
       if(!neck && (w.wind || T <= c.neckT) && (parts.outer || parts.mid)) out.warn.push('脖子沒有遮擋：沒有高領，立領／半拉鍊也沒拉上' + (w.wind ? '（風大）' : ''));
       if(w.wind && w.temp < 22 && parts.outer && hasFn(parts.outer, ['防風']) && !v6wWindClosed(parts.outer)) out.warn.push('防風外套沒扣上，擋風效果有限');
-      if(!(newCold > 0) && Math.abs(e.eff - e.raw) > 0.01) out.good = r.good.map(t => /^上身保暖 .*剛好符合/.test(t) ? `上身保暖 ${v6wR1(e.eff)}（${e.adj.join('、')}），剛好符合 ${T}°C（約 ${v6wR1(tg)}）` : t);
+      if(arm){ out.warn = out.warn.filter(t => !/可能偏冷/.test(t) || /^中午/.test(t)); out.warn.push(v6aText(T)); out.good = out.good.filter(t => !/剛好/.test(t)); }
+      else if(!(newCold > 0) && Math.abs(e.eff - e.raw) > 0.01) out.good = r.good.map(t => /^上身保暖 .*剛好符合/.test(t) ? `上身保暖 ${v6wR1(e.eff)}（${e.adj.join('、')}），剛好符合 ${T}°C（約 ${v6wR1(tg)}）` : t);
     }
-    return out;
+    return v6aNoon(out, parts, w, explain);
   };
+  const v6aText = T => `手臂沒有遮到（沒有任何長袖），${T}°C 可能會冷`;
+  // 18～20°C 手臂沒遮：同一個有效值，只補偏冷差額
+  function v6aFit(r, parts, w, T, explain){
+    const pen = x => x < -1 ? Math.min(0.6, 0.1 + (-x - 1) * 0.15) : 0;
+    const tg = targetWarmth(T), e = v6wEff(parts, T, w), d0 = e.raw - tg;
+    const add = !w.split && d0 > 1 || w.split && d0 > 2 ? 0 : pen(e.eff - tg) - pen(d0);
+    const out = { ...r, score: Math.max(0, Math.min(1, r.score - add)), effUpper: e.eff, coldTarget: tg, effAdj: e.adj };
+    if(explain){ out.warn = [...r.warn.filter(t => !/可能偏冷/.test(t) || /^中午/.test(t)), v6aText(T)]; out.good = r.good.filter(t => !/剛好/.test(t)); }
+    return out;
+  }
+  // 中午也低於 20°C、脫掉長袖外層後手臂會露出：只提示可以留著穿，不扣分、不擋（早晚全穿時手臂有遮）
+  function v6aNoon(r, parts, w, explain){
+    if(!explain || !V6_ARM_CFG.on || !w.split || !(w.high < V6_ARM_CFG.T0) || !parts.base) return r;
+    if(v6aBare([parts.inner, parts.base, parts.mid, parts.outer])) return r;
+    const mp = middayPick(parts, w);
+    if(!mp.removed.length || !v6aBare([parts.inner, ...mp.layers])) return r;
+    return { ...r, warn: [...r.warn, `中午 ${w.high}°C 脫掉外層後手臂會露出來，怕冷可以繼續穿著`] };
+  }
   weatherBlock = function(parts0, w, tol){
     const c = V6_WARM_CFG;
     if(!c.on) return V6W_ORIG.weatherBlock(parts0, w, tol);
@@ -18751,9 +18808,13 @@
     // W5h：低溫下身柔性優先（只在嚴格資格）
     if(!r && tol === 1 && parts.bottom && w.v6thick !== undefined && w.avg <= c.bottomT && w.v6thick >= c.bottomMinN
       && !categoriesOf(parts.bottom).includes('短褲') && itemWarmth(parts.bottom) <= 2 && !(w.v6lock && w.v6lock.has((parts.bottom._orig || parts.bottom._open || parts.bottom).id))) return '下身偏薄';
-    const T = w.temp;
-    if(!parts.base || !(T < c.effMaxT)) return r;
-    const e = v6wEff(parts, T), tg = targetWarmth(T);
+    const T = w.temp, arm = v6aGap(parts, w);
+    if(arm && !r && tol === 1){   // 嚴格資格：手臂沒遮
+      if(!parts.mid && !parts.outer) return '手臂沒有遮到';
+      if(T <= V6_ARM_CFG.vestT) return '手臂沒有遮到（只靠背心加暖）';
+    }
+    if(!parts.base || !(T < c.effMaxT || arm)) return r;
+    const e = v6wEff(parts, T, w), tg = targetWarmth(T);
     const blk = v6wWarmClosed(parts) ? c.warmCloseBlk : c.coldBlk;
     if(r === '太冷') return e.eff - tg >= -blk * tol ? null : r;
     if(r) return r;
@@ -18842,6 +18903,8 @@
       ${btn('v6FocToggle', V6_FOC_CFG.c1 ? '改成 A：alpha.4.1 收尾（無造型作用）' : '改成 B：造型作用＋主角／露層同步')}
       ${btn('v6ColToggle', V6_COL_CFG.b ? '改成 A：alpha.4.2（無色彩關係）' : '改成 B：alpha.4.4 色彩關係＋焦點競爭')}
       ${btn('v6VisToggle', V6_VISC_CFG.on ? '改成 A：配色照 alpha.3.7' : '改成 B：實際可見配色')}
+      <br><b>手臂覆蓋（alpha.5.3 研究開關，和其他幾個無關）</b>：目前 <b>${V6_ARM_CFG.on ? '有' : '沒有'}</b>使用（B：低於 20°C 手臂沒遮時逐步要求更暖，短袖單穿、16°C 以下短袖＋背心不進一般推薦；早晚 ≥18°C 且中午 ≥24°C 不受限。關閉＝A：alpha.4.4 原本保暖判斷）。
+      ${btn('v6ArmToggle', V6_ARM_CFG.on ? '改成 A：alpha.4.4 原本保暖判斷' : '改成 B：alpha.5.3 手臂覆蓋')}
       <br><b>高溫外層穿著需求（alpha.3.7 研究開關，和上面幾個無關）</b>：目前 <b>${V6_HOTOUT_CFG.on ? '有' : '沒有'}</b>使用（B：最低溫 ≥ 26°C 且沒勾日曬強、沒下雨時不推薦外套；日曬強需抗UV、下雨需防水或防潑水；鎖定或指定要外層不受限。關閉＝A：alpha.3.5 原本行為）。不改保暖值與評分。
       ${btn('v6HotOutToggle', V6_HOTOUT_CFG.on ? '改成 A：高溫外套照原本推薦' : '改成 B：高溫外層要有穿著需求')}
       ${v6IntentLast && v6IntentLast.err ? `<div style="color:var(--rust);">${pfEsc(v6IntentLast.err)}</div>` : ''}
@@ -18925,6 +18988,7 @@
     const tcl = box.querySelector('#v6ColToggle'); if(tcl) tcl.addEventListener('click', () => { const on = !V6_COL_CFG.b; V6_COL_CFG.b = V6_COL_CFG.c0 = V6_COL_CFG.comp = on; try{ sessionStorage.setItem('v6ColOff', on ? '0' : '1'); }catch(e){} dataVersion++; exploreState = null; rerender(); });
     const tfc = box.querySelector('#v6FocToggle'); if(tfc) tfc.addEventListener('click', () => { const on = !V6_FOC_CFG.c1; V6_FOC_CFG.b = V6_FOC_CFG.c1 = V6_FOC_CFG.c2 = on; RVS_CACHE.clear(); try{ sessionStorage.setItem('v6FocOff', on ? '' : 'all'); }catch(e){} dataVersion++; exploreState = null; rerender(); });
     const tv = box.querySelector('#v6VisToggle'); if(tv) tv.addEventListener('click', () => { V6_VISC_CFG.on = !V6_VISC_CFG.on; VISC_CACHE.clear(); try{ sessionStorage.setItem('v6VisOff', V6_VISC_CFG.on ? '0' : '1'); }catch(e){} dataVersion++; exploreState = null; rerender(); });
+    const ta = box.querySelector('#v6ArmToggle'); if(ta) ta.addEventListener('click', () => { V6_ARM_CFG.on = !V6_ARM_CFG.on; V6W_MEMO.clear(); try{ sessionStorage.setItem('v6ArmOff', V6_ARM_CFG.on ? '0' : '1'); }catch(e){} dataVersion++; exploreState = null; rerender(); });
     const th = box.querySelector('#v6HotOutToggle'); if(th) th.addEventListener('click', () => { V6_HOTOUT_CFG.on = !V6_HOTOUT_CFG.on; try{ sessionStorage.setItem('v6HotOutOff', V6_HOTOUT_CFG.on ? '0' : '1'); }catch(e){} exploreState = null; rerender(); });
     const tw = box.querySelector('#v6WarmToggle'); if(tw) tw.addEventListener('click', () => { V6_WARM_CFG.on = !V6_WARM_CFG.on; V6W_MEMO.clear(); v6wMemoSig = null; try{ sessionStorage.setItem('v6WarmOff', V6_WARM_CFG.on ? '0' : '1'); }catch(e){} exploreState = null; rerender(); });
     const tr = box.querySelector('#v6R1Toggle'); if(tr) tr.addEventListener('click', () => { V6_R1_CFG.on = !V6_R1_CFG.on; try{ sessionStorage.setItem('v6R1Off', V6_R1_CFG.on ? '0' : '1'); }catch(e){} exploreState = null; rerender(); });
