@@ -18634,9 +18634,9 @@
   // 內搭／上衣／中層／外層任一件是長袖＝手臂有遮；袖型判斷不出來＝不判定（不罰）。前襟決策、天氣資格、天氣分都讀這一份。
   // 沒遮時：低於 20°C 每低 1°C 有效保暖 −0.6（最多 −3），取代原本的短袖 ×0.8；只影響偏冷方向，不抵銷過熱。
   // 嚴格資格另外擋：① 沒有中層／外層（只有短袖，或短袖＋短袖內搭）② 16°C 以下，只靠背心加暖。使用者「接受放寬」後仍可看到。
-  // 早晚 ≥18°C 且中午 ≥24°C 的日子不套用（例如 18～28°C 可以短袖單穿）；12～25、16～25°C 照早晚低溫判斷。
+  // 溫差日例外：最低 ≥17°C、最高 ≥23°C、溫差 ≥5°C 三項同時成立時不套用（例如 17～27、18～23、18～28°C）；12～25、16～25°C 照早晚低溫判斷。
   // 推薦時等內搭都配好（v6armFin）才判斷，候選前段完全照舊。
-  const V6_ARM_CFG = { on: true, T0: 20, k: 0.6, cap: 3, vestT: 16, dayLow: 18, dayHigh: 24 };
+  const V6_ARM_CFG = { on: true, T0: 20, k: 0.6, cap: 3, vestT: 16, dayLow: 17, dayHigh: 23, dayRange: 5 };
   try{ if(sessionStorage.getItem('v6ArmOff') === '1') V6_ARM_CFG.on = false; }catch(e){}
   function v6aSleeve(it){   // 'L' 長袖／'S' 短袖或無袖／null 資料不足
     if(isLongSleeve(it)) return 'L';
@@ -18654,7 +18654,7 @@
     const c = V6_ARM_CFG;
     if(!c.on || !w || !parts.base || !(w.temp < c.T0)) return null;
     if(w.v6auto && !w.v6armFin) return null;   // 推薦流程：內搭還沒配好，先不判斷
-    if(w.low >= c.dayLow && w.high >= c.dayHigh) return null;
+    if(w.low >= c.dayLow && w.high >= c.dayHigh && w.high - w.low >= c.dayRange) return null;
     if(!v6aBare([parts.inner, parts.base, parts.mid, parts.outer])) return null;
     return { T: w.temp, gap: Math.min(c.cap, (c.T0 - w.temp) * c.k) };
   }
@@ -18903,7 +18903,7 @@
       ${btn('v6FocToggle', V6_FOC_CFG.c1 ? '改成 A：alpha.4.1 收尾（無造型作用）' : '改成 B：造型作用＋主角／露層同步')}
       ${btn('v6ColToggle', V6_COL_CFG.b ? '改成 A：alpha.4.2（無色彩關係）' : '改成 B：alpha.4.4 色彩關係＋焦點競爭')}
       ${btn('v6VisToggle', V6_VISC_CFG.on ? '改成 A：配色照 alpha.3.7' : '改成 B：實際可見配色')}
-      <br><b>手臂覆蓋（alpha.5.3 研究開關，和其他幾個無關）</b>：目前 <b>${V6_ARM_CFG.on ? '有' : '沒有'}</b>使用（B：低於 20°C 手臂沒遮時逐步要求更暖，短袖單穿、16°C 以下短袖＋背心不進一般推薦；早晚 ≥18°C 且中午 ≥24°C 不受限。關閉＝A：alpha.4.4 原本保暖判斷）。
+      <br><b>手臂覆蓋（alpha.5.3 研究開關，和其他幾個無關）</b>：目前 <b>${V6_ARM_CFG.on ? '有' : '沒有'}</b>使用（B：低於 20°C 手臂沒遮時逐步要求更暖，短袖單穿、16°C 以下短袖＋背心不進一般推薦；最低 ≥17、最高 ≥23 且溫差 ≥5°C 不受限。關閉＝A：alpha.4.4 原本保暖判斷）。
       ${btn('v6ArmToggle', V6_ARM_CFG.on ? '改成 A：alpha.4.4 原本保暖判斷' : '改成 B：alpha.5.3 手臂覆蓋')}
       <br><b>高溫外層穿著需求（alpha.3.7 研究開關，和上面幾個無關）</b>：目前 <b>${V6_HOTOUT_CFG.on ? '有' : '沒有'}</b>使用（B：最低溫 ≥ 26°C 且沒勾日曬強、沒下雨時不推薦外套；日曬強需抗UV、下雨需防水或防潑水；鎖定或指定要外層不受限。關閉＝A：alpha.3.5 原本行為）。不改保暖值與評分。
       ${btn('v6HotOutToggle', V6_HOTOUT_CFG.on ? '改成 A：高溫外套照原本推薦' : '改成 B：高溫外層要有穿著需求')}
