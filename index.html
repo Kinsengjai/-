@@ -15860,7 +15860,7 @@
   let compatStyle = null;
   const outfitSecOpen = new Set();   // 搭配設定裡展開中的區塊（重畫時保留）
   // 版本標記：確認手機上開的是不是最新版（每次改版更新）
-  const APP_VERSION = '2026-12-23 v6.0-alpha.5.4（意圖補充＋骨架去重＋褲子保底＋輪廓保底＋跨頁降權＋個人保暖與自動前襟＋疊穿公平性＋高溫外層需求＋實際可見配色＋色彩關係＋手臂覆蓋＋體感校準）';
+  const APP_VERSION = '2026-12-24 v6.0-alpha.5.5（意圖補充＋骨架去重＋褲子保底＋輪廓保底＋跨頁降權＋個人保暖與自動前襟＋疊穿公平性＋高溫外層需求＋實際可見配色＋色彩關係＋手臂覆蓋＋體感校準＋保暖提示校準）';
   const ACCENT_MODE_INFO = {
     free: { label: '自由搭配', desc: '不限制次數，配色檢查通過就可以用（預設）' },
     none: { label: '不使用亮色點綴', desc: '內搭、襪子、帽子、包包只用黑白灰或呼應這套已有的顏色' },
@@ -18879,6 +18879,40 @@
     }
     return r;
   };
+  // ==================== v6.0-alpha.5.5 保暖提示校準（兩個獨立研究開關；都關閉＝alpha.5.4） ====================
+  // 只改卡片上的提示文字，不改 score：評分、推薦資格、候選池、抽選都不受影響。溫差日與沒有上衣的組合不套用。
+  // hot ：偏熱提示的寬限（高於理想多少才提示）。12～19°C 為 2.25（約等於 1～2°C 的氣溫容錯，不再另外疊加），10→12 與 19→22 線性銜接；22°C 以上照原本。
+  // cold：12°C 前後低於理想 0.2 以上就提示稍冷（10→12→13 線性銜接，兩端照原本）；極保暖長袖外套完全閉合不套用。
+  const V6_HINT_CFG = { hot: true, hotPts: [[10, 1.5], [12, 2.25], [19, 2.25], [22, 1]], cold: true, coldPts: [[10, -1], [12, -0.2], [13, -1]] };
+  try{ if(sessionStorage.getItem('v6HintHotOff') === '1') V6_HINT_CFG.hot = false; if(sessionStorage.getItem('v6HintColdOff') === '1') V6_HINT_CFG.cold = false; }catch(e){}
+  function v6nAt(pts, T){   // 折線取值；範圍外回傳 null（不套用）
+    for(let i = 0; i < pts.length - 1; i++){ const [t1, v1] = pts[i], [t2, v2] = pts[i + 1]; if(T >= t1 && T <= t2) return v1 + (v2 - v1) * (T - t1) / (t2 - t1); }
+    return null;
+  }
+  const V6N_ORIG_FIT = weatherFit;
+  weatherFit = function(parts0, w, explain){
+    const r = V6N_ORIG_FIT(parts0, w, explain), c = V6_HINT_CFG;
+    if(!explain || w.split || !parts0.base || !(c.hot || c.cold)) return r;
+    const T = w.temp, tg = r.target, isHot = t => /^上身保暖/.test(t) && /可能偏熱/.test(t);
+    let warn = r.warn, good = r.good;
+    const mHot = c.hot ? v6nAt(c.hotPts, T) : null;
+    if(mHot !== null && warn.some(isHot)){
+      const over = r.upper - v6hShort(parts0, w) - tg;
+      if(over <= mHot + 1e-9){   // 還在寬限內：不提示偏熱，改說明天氣分為什麼少一點
+        warn = warn.filter(t => !isHot(t));
+        good = [...good, `上身保暖比 ${T}°C 的理想值（約 ${r1(tg)}）多 ${r1(over)}，還不到偏熱；天氣分會略減`];
+      }
+    }
+    const mCold = c.cold && V6_WARM_CFG.on ? v6nAt(c.coldPts, T) : null;
+    if(mCold !== null && !warn.some(t => isHot(t) || /可能偏冷|可能會冷/.test(t))){
+      const p = v6wDecide(parts0, w), eff = v6wEff(p, T, w).eff;
+      if(eff - tg < mCold - 1e-9 && !v6wWarmClosed(p)){
+        good = good.filter(t => !/^上身保暖 .*剛好符合/.test(t));
+        warn = [...warn, `有效保暖 ${v6wR1(eff)}，比 ${T}°C 的理想值（約 ${v6wR1(tg)}）略低，怕冷可能會覺得稍冷（只提示，不扣分）`];
+      }
+    }
+    return warn === r.warn ? r : { ...r, warn, good };
+  };
   // ==================== v6.0-alpha.3.7 高溫外層穿著需求（研究開關，預設開啟）====================
   // 習慣：一般大熱天不穿外套（再薄也不穿）；大太陽才穿抗UV輕薄外套，下雨才穿防水／防潑水外套。
   // 規則：推薦情境、最低溫 ≥ 26°C，沒勾日曬強也沒下雨時，外層（和外套類型單品當中層）不進候選；
@@ -18953,6 +18987,10 @@
       ${btn('v6HeatMidToggle', V6_HEAT_CFG.mid ? '改成 A：短袖內層照原本計算' : '改成 B：短袖內層偏熱折減')}
       <br><b>高溫短袖（alpha.5.4 研究開關，和其他幾個無關）</b>：目前 <b>${V6_HEAT_CFG.hi ? '有' : '沒有'}</b>使用（B：24°C 起薄短袖逐步不再算偏冷；30°C 以上單穿較厚短袖只提示可能稍悶，不扣分。關閉＝A：alpha.5.3）。
       ${btn('v6HeatHiToggle', V6_HEAT_CFG.hi ? '改成 A：高溫照原本判斷' : '改成 B：高溫短袖校準')}
+      <br><b>偏熱提示（alpha.5.5 研究開關，和其他幾個無關）</b>：目前 <b>${V6_HINT_CFG.hot ? '有' : '沒有'}</b>使用（B：12～19°C 高於理想超過 2.25 才提示偏熱，約等於容許 1～2°C 的氣溫差。只改提示，推薦結果和分數不變。關閉＝A：alpha.5.4）。
+      ${btn('v6HintHotToggle', V6_HINT_CFG.hot ? '改成 A：偏熱提示照原本' : '改成 B：偏熱提示校準')}
+      <br><b>12°C 稍冷提示（alpha.5.5 研究開關，和其他幾個無關）</b>：目前 <b>${V6_HINT_CFG.cold ? '有' : '沒有'}</b>使用（B：12°C 前後保暖略低於理想就提示稍冷。只改提示，推薦結果和分數不變。關閉＝A：alpha.5.4）。
+      ${btn('v6HintColdToggle', V6_HINT_CFG.cold ? '改成 A：稍冷提示照原本' : '改成 B：12°C 稍冷提示')}
       <br><b>高溫外層穿著需求（alpha.3.7 研究開關，和上面幾個無關）</b>：目前 <b>${V6_HOTOUT_CFG.on ? '有' : '沒有'}</b>使用（B：最低溫 ≥ 26°C 且沒勾日曬強、沒下雨時不推薦外套；日曬強需抗UV、下雨需防水或防潑水；鎖定或指定要外層不受限。關閉＝A：alpha.3.5 原本行為）。不改保暖值與評分。
       ${btn('v6HotOutToggle', V6_HOTOUT_CFG.on ? '改成 A：高溫外套照原本推薦' : '改成 B：高溫外層要有穿著需求')}
       ${v6IntentLast && v6IntentLast.err ? `<div style="color:var(--rust);">${pfEsc(v6IntentLast.err)}</div>` : ''}
@@ -19038,6 +19076,7 @@
     const tv = box.querySelector('#v6VisToggle'); if(tv) tv.addEventListener('click', () => { V6_VISC_CFG.on = !V6_VISC_CFG.on; VISC_CACHE.clear(); try{ sessionStorage.setItem('v6VisOff', V6_VISC_CFG.on ? '0' : '1'); }catch(e){} dataVersion++; exploreState = null; rerender(); });
     const ta = box.querySelector('#v6ArmToggle'); if(ta) ta.addEventListener('click', () => { V6_ARM_CFG.on = !V6_ARM_CFG.on; V6W_MEMO.clear(); try{ sessionStorage.setItem('v6ArmOff', V6_ARM_CFG.on ? '0' : '1'); }catch(e){} dataVersion++; exploreState = null; rerender(); });
     [['#v6HeatMidToggle', 'mid', 'v6HeatMidOff'], ['#v6HeatHiToggle', 'hi', 'v6HeatHiOff']].forEach(([q, k, key]) => { const t = box.querySelector(q); if(t) t.addEventListener('click', () => { V6_HEAT_CFG[k] = !V6_HEAT_CFG[k]; V6W_MEMO.clear(); try{ sessionStorage.setItem(key, V6_HEAT_CFG[k] ? '0' : '1'); }catch(e){} dataVersion++; exploreState = null; rerender(); }); });
+    [['#v6HintHotToggle', 'hot', 'v6HintHotOff'], ['#v6HintColdToggle', 'cold', 'v6HintColdOff']].forEach(([q, k, key]) => { const t = box.querySelector(q); if(t) t.addEventListener('click', () => { V6_HINT_CFG[k] = !V6_HINT_CFG[k]; V6W_MEMO.clear(); try{ sessionStorage.setItem(key, V6_HINT_CFG[k] ? '0' : '1'); }catch(e){} dataVersion++; exploreState = null; rerender(); }); });
     const th = box.querySelector('#v6HotOutToggle'); if(th) th.addEventListener('click', () => { V6_HOTOUT_CFG.on = !V6_HOTOUT_CFG.on; try{ sessionStorage.setItem('v6HotOutOff', V6_HOTOUT_CFG.on ? '0' : '1'); }catch(e){} exploreState = null; rerender(); });
     const tw = box.querySelector('#v6WarmToggle'); if(tw) tw.addEventListener('click', () => { V6_WARM_CFG.on = !V6_WARM_CFG.on; V6W_MEMO.clear(); v6wMemoSig = null; try{ sessionStorage.setItem('v6WarmOff', V6_WARM_CFG.on ? '0' : '1'); }catch(e){} exploreState = null; rerender(); });
     const tr = box.querySelector('#v6R1Toggle'); if(tr) tr.addEventListener('click', () => { V6_R1_CFG.on = !V6_R1_CFG.on; try{ sessionStorage.setItem('v6R1Off', V6_R1_CFG.on ? '0' : '1'); }catch(e){} exploreState = null; rerender(); });
