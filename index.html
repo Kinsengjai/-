@@ -12495,7 +12495,7 @@
       const roles = [...F.roles];
       if(F.share >= 0.18){
         // 兩個大面積色塊：看明暗、彩度有沒有拉開（藍配綠本身不算錯）
-        if(fi.muted && di.muted && d >= 50 && Math.abs(fi.l - di.l) < 0.3)
+        if(fi.muted && di.muted && d >= 50 && Math.abs(fi.l - di.l) < 0.3 && (!V6_A61_CFG.bing || (colorClassOf(fi.c) === 'neutral') === (colorClassOf(di.c) === 'neutral')))
           issues.push({ type: 'muddy', sev: 'warn', roles, text: `${A}和${B}都偏暗或偏灰，色相不同、明暗又接近，大面積放在一起容易混濁` });
         else if(Math.abs(fi.chroma - di.chroma) >= 0.25 && d >= 40)
           issues.push({ type: 'chroma', sev: 'warn', roles, text: `${A}和${B}一個鮮豔、一個灰暗，大面積放在一起有點衝突` });
@@ -12532,8 +12532,8 @@
     return { status, issues };
   }
   function colorLogic(parts){
-    const w = {}, where = {}, lvs = {}, skipped = [];
-    const add = (c, wt, role) => { w[c] = (w[c] || 0) + wt; (where[c] = where[c] || new Set()).add(COLOR_REGION[role]); (lvs[c] = lvs[c] || new Set()).add(viscRoleLevel(role, parts)); };
+    const w = {}, where = {}, lvs = {}, skipped = [], regionW = {};
+    const add = (c, wt, role) => { w[c] = (w[c] || 0) + wt; { const k = c + '|' + COLOR_REGION[role]; regionW[k] = (regionW[k] || 0) + wt; } (where[c] = where[c] || new Set()).add(COLOR_REGION[role]); (lvs[c] = lvs[c] || new Set()).add(viscRoleLevel(role, parts)); };
     Object.keys(COLOR_AREA).forEach(role => {
       const it = parts[role];
       if(!it) return;
@@ -12582,7 +12582,7 @@
     const compete = V6_COL_CFG.comp && !harmony.issues.some(x => (x.roles || []).includes('bottom')) ? v6ColCompete(parts) : null;
     if(compete){ score -= V6_COL_CFG.cap * compete.v; }
     // 色彩呼應：同一個顏色出現在兩個以上的區塊（例如鞋子呼應上衣、包包呼應褲子）
-    const echoes = visible.filter(n => where[n].size >= 2 && (colorClassOf(n) !== 'neutral' || where[n].has('feet') || where[n].has('acc')))
+    const echoes = visible.filter(n => where[n].size >= 2 && (colorClassOf(n) !== 'neutral' || where[n].has('feet') || where[n].has('acc')) && v6a61Echo(n, where[n], regionW, total))
       .map(n => ({ c: n, regions: [...where[n]] }));
     const echoMain = echoes.find(e => colorClassOf(e.c) !== 'neutral') || echoes[0];
     if(echoMain){ score += colorClassOf(echoMain.c) !== 'neutral' ? 0.08 : 0.04; good.push(`${echoMain.c}色在${echoMain.regions.map(r => REGION_LABEL[r]).join('和')}重複出現，彼此呼應`); }
@@ -13159,6 +13159,19 @@
   // 顏色是色名的代表色碼，門檻都用連續值，不拿細微色差當決定性依據
   const V6_COL_CFG = { b: true, c0: true, comp: true, cap: 0.075, echo: 0.6, echoSame: 0.25, lo: 0.08, span: 0.11 };
   try{ if(sessionStorage.getItem('v6ColOff') === '1') V6_COL_CFG.b = V6_COL_CFG.c0 = V6_COL_CFG.comp = false; }catch(e){}
+  // ==================== v6.0-alpha.6.1 配色規則校正（研究開關 v6A61Off；全部關閉＝alpha.5.5）====================
+  // jia（甲）：只有褲子和鞋子重複同一個中性色，不算呼應（不扣分；鞋子和上身、鞋包副色的呼應照舊）
+  // wu（戊）：上衣／外套和褲子是同一個大面積彩色（兩邊各占可見配色 20% 以上），這個重複不算呼應（不扣分）；鞋、包、帽也有同色時，那個點綴呼應照舊
+  // bing（丙2）：兩色一個是中性類（例如海軍藍）、一個不是時，不再警告「混濁」
+  // v6A61Off＝'1' 三項全關；也可寫 'jia,wu' 之類只關部分（內部測試用）
+  const V6_A61_CFG = { jia: true, wu: true, bing: true };
+  try{ const off = sessionStorage.getItem('v6A61Off') || ''; Object.keys(V6_A61_CFG).forEach(k => { if(off === '1' || off.split(',').includes(k)) V6_A61_CFG[k] = false; }); }catch(e){}
+  function v6a61Echo(n, regions, regionW, total){
+    const list = [...regions];
+    if(colorClassOf(n) === 'neutral') return !(V6_A61_CFG.jia && list.every(r => r === 'lower' || r === 'feet'));
+    const big = r => (regionW[n + '|' + r] || 0) / total >= 0.2;
+    return !(V6_A61_CFG.wu && big('upper') && big('lower') && !regions.has('feet') && !regions.has('acc'));
+  }
   // 色名 → OKLCH 與「色彩存在感」k（0＝無彩色或很暗，1＝明顯有彩度）；自訂顏色變動時 dataVersion 會變，快取跟著清掉
   const V6_COLREF = new Map(); let v6ColRefDv = -1;
   function v6ColRef(name){
@@ -15860,7 +15873,7 @@
   let compatStyle = null;
   const outfitSecOpen = new Set();   // 搭配設定裡展開中的區塊（重畫時保留）
   // 版本標記：確認手機上開的是不是最新版（每次改版更新）
-  const APP_VERSION = '2026-12-24 v6.0-alpha.5.5（意圖補充＋骨架去重＋褲子保底＋輪廓保底＋跨頁降權＋個人保暖與自動前襟＋疊穿公平性＋高溫外層需求＋實際可見配色＋色彩關係＋手臂覆蓋＋體感校準＋保暖提示校準）';
+  const APP_VERSION = '2026-12-25 v6.0-alpha.6.1（意圖補充＋骨架去重＋褲子保底＋輪廓保底＋跨頁降權＋個人保暖與自動前襟＋疊穿公平性＋高溫外層需求＋實際可見配色＋色彩關係＋手臂覆蓋＋體感校準＋保暖提示校準＋配色規則校正）';
   const ACCENT_MODE_INFO = {
     free: { label: '自由搭配', desc: '不限制次數，配色檢查通過就可以用（預設）' },
     none: { label: '不使用亮色點綴', desc: '內搭、襪子、帽子、包包只用黑白灰或呼應這套已有的顏色' },
@@ -18987,6 +19000,8 @@
       ${btn('v6HeatMidToggle', V6_HEAT_CFG.mid ? '改成 A：短袖內層照原本計算' : '改成 B：短袖內層偏熱折減')}
       <br><b>高溫短袖（alpha.5.4 研究開關，和其他幾個無關）</b>：目前 <b>${V6_HEAT_CFG.hi ? '有' : '沒有'}</b>使用（B：24°C 起薄短袖逐步不再算偏冷；30°C 以上單穿較厚短袖只提示可能稍悶，不扣分。關閉＝A：alpha.5.3）。
       ${btn('v6HeatHiToggle', V6_HEAT_CFG.hi ? '改成 A：高溫照原本判斷' : '改成 B：高溫短袖校準')}
+      <br><b>配色規則校正（alpha.6.1 研究開關，和其他幾個無關）</b>：目前 <b>${V6_A61_CFG.jia || V6_A61_CFG.wu || V6_A61_CFG.bing ? '有' : '沒有'}</b>使用（B：只有褲鞋同為中性色不算呼應；上下身同一大面積彩色不算呼應；近中性色不再警告混濁。關閉＝A：alpha.5.5）。
+      ${btn('v6A61Toggle', V6_A61_CFG.jia || V6_A61_CFG.wu || V6_A61_CFG.bing ? '改成 A：alpha.5.5 原本配色' : '改成 B：alpha.6.1 配色校正')}
       <br><b>偏熱提示（alpha.5.5 研究開關，和其他幾個無關）</b>：目前 <b>${V6_HINT_CFG.hot ? '有' : '沒有'}</b>使用（B：12～19°C 高於理想超過 2.25 才提示偏熱，約等於容許 1～2°C 的氣溫差。只改提示，推薦結果和分數不變。關閉＝A：alpha.5.4）。
       ${btn('v6HintHotToggle', V6_HINT_CFG.hot ? '改成 A：偏熱提示照原本' : '改成 B：偏熱提示校準')}
       <br><b>12°C 稍冷提示（alpha.5.5 研究開關，和其他幾個無關）</b>：目前 <b>${V6_HINT_CFG.cold ? '有' : '沒有'}</b>使用（B：12°C 前後保暖略低於理想就提示稍冷。只改提示，推薦結果和分數不變。關閉＝A：alpha.5.4）。
@@ -19076,6 +19091,7 @@
     const tv = box.querySelector('#v6VisToggle'); if(tv) tv.addEventListener('click', () => { V6_VISC_CFG.on = !V6_VISC_CFG.on; VISC_CACHE.clear(); try{ sessionStorage.setItem('v6VisOff', V6_VISC_CFG.on ? '0' : '1'); }catch(e){} dataVersion++; exploreState = null; rerender(); });
     const ta = box.querySelector('#v6ArmToggle'); if(ta) ta.addEventListener('click', () => { V6_ARM_CFG.on = !V6_ARM_CFG.on; V6W_MEMO.clear(); try{ sessionStorage.setItem('v6ArmOff', V6_ARM_CFG.on ? '0' : '1'); }catch(e){} dataVersion++; exploreState = null; rerender(); });
     [['#v6HeatMidToggle', 'mid', 'v6HeatMidOff'], ['#v6HeatHiToggle', 'hi', 'v6HeatHiOff']].forEach(([q, k, key]) => { const t = box.querySelector(q); if(t) t.addEventListener('click', () => { V6_HEAT_CFG[k] = !V6_HEAT_CFG[k]; V6W_MEMO.clear(); try{ sessionStorage.setItem(key, V6_HEAT_CFG[k] ? '0' : '1'); }catch(e){} dataVersion++; exploreState = null; rerender(); }); });
+    const t61 = box.querySelector('#v6A61Toggle'); if(t61) t61.addEventListener('click', () => { const on = !(V6_A61_CFG.jia || V6_A61_CFG.wu || V6_A61_CFG.bing); V6_A61_CFG.jia = V6_A61_CFG.wu = V6_A61_CFG.bing = on; try{ sessionStorage.setItem('v6A61Off', on ? '0' : '1'); }catch(e){} dataVersion++; exploreState = null; rerender(); });
     [['#v6HintHotToggle', 'hot', 'v6HintHotOff'], ['#v6HintColdToggle', 'cold', 'v6HintColdOff']].forEach(([q, k, key]) => { const t = box.querySelector(q); if(t) t.addEventListener('click', () => { V6_HINT_CFG[k] = !V6_HINT_CFG[k]; V6W_MEMO.clear(); try{ sessionStorage.setItem(key, V6_HINT_CFG[k] ? '0' : '1'); }catch(e){} dataVersion++; exploreState = null; rerender(); }); });
     const th = box.querySelector('#v6HotOutToggle'); if(th) th.addEventListener('click', () => { V6_HOTOUT_CFG.on = !V6_HOTOUT_CFG.on; try{ sessionStorage.setItem('v6HotOutOff', V6_HOTOUT_CFG.on ? '0' : '1'); }catch(e){} exploreState = null; rerender(); });
     const tw = box.querySelector('#v6WarmToggle'); if(tw) tw.addEventListener('click', () => { V6_WARM_CFG.on = !V6_WARM_CFG.on; V6W_MEMO.clear(); v6wMemoSig = null; try{ sessionStorage.setItem('v6WarmOff', V6_WARM_CFG.on ? '0' : '1'); }catch(e){} exploreState = null; rerender(); });
