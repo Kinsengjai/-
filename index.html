@@ -16206,7 +16206,9 @@
       for(let k = 1; k <= V6_XPAGE_CFG.ages.length; k++){ const pg = h[h.length - k]; if(pg && pg.has(it.id)){ f *= V6_XPAGE_CFG.ages[k - 1]; break; } } });
     return Math.max(V6_XPAGE_CFG.min, f);
   }
-  // 抽一回合：三區各一套；同頁優先不共用核心單品（鎖定的不算）與不同輪廓；某區耗盡由相鄰未耗盡的區補位
+  // v6.0.4：同一頁已經有相同輪廓時，不再整批排除，改成抽選權重乘 0.2（以前的硬性排除會讓部分合格單品一直沒機會出現）
+  const V6_PAGE_SIL_CFG = { same: 0.2 };
+  // 抽一回合：三區各一套；同頁優先不共用核心單品（鎖定的不算），相同輪廓降低機會；某區耗盡由相鄰未耗盡的區補位
   function exploreDraw(ex){
     const Z = ex.pools[ex.mode].zones, page = [];
     const items = new Set(); const sils = new Set();
@@ -16217,10 +16219,8 @@
       if(src === undefined) break;
       let cand = Z[src].filter(o => !coreIds(o).some(id => items.has(id)));
       if(!cand.length) cand = Z[src];
-      const diffSil = cand.filter(o => !sils.has(silKeyOf(o.s.pr)));
-      if(diffSil.length) cand = diffSil;
       let o;
-      const w = cand.map(c => v6XpageFac(ex, c) * v6LookFac(ex, c));   // v6.0-alpha.6.2 D
+      const w = cand.map(c => v6XpageFac(ex, c) * v6LookFac(ex, c) * (sils.has(silKeyOf(c.s.pr)) ? V6_PAGE_SIL_CFG.same : 1));   // v6.0-alpha.6.2 D；v6.0.4 同頁輪廓
       if(w.some(x => x !== 1)){ const sum = w.reduce((a, b) => a + b, 0); let x = exploreRand() * sum, k = 0; for(; k < w.length - 1; k++){ x -= w[k]; if(x < 0) break; } o = cand[k]; }
       else o = cand[Math.floor(exploreRand() * cand.length)];
       Z[src].splice(Z[src].indexOf(o), 1);
@@ -16403,7 +16403,7 @@
   let compatStyle = null;
   const outfitSecOpen = new Set();   // 搭配設定裡展開中的區塊（重畫時保留）
   // 版本標記：確認手機上開的是不是最新版（每次改版更新）
-  const APP_VERSION = '2026-12-30 v6.0.3（還原備份時保留願望清單）';
+  const APP_VERSION = '2026-12-30 v6.0.4-beta（同頁相同輪廓改為降低機會，不再排除）';
   const ACCENT_MODE_INFO = {
     free: { label: '自由搭配', desc: '不限制次數，配色檢查通過就可以用（預設）' },
     none: { label: '不使用亮色點綴', desc: '內搭、襪子、帽子、包包只用黑白灰或呼應這套已有的顏色' },
