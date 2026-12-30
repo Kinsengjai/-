@@ -3838,7 +3838,10 @@
       const chk = dsCheckBackup(parsed);
       if(chk.errors.length){ say(chk.errors.length === 1 && !Array.isArray(parsed && parsed.records) ? chk.errors[0] : `這份備份有問題，沒有還原，現有資料沒有變動：${chk.errors.join('；')}`); return; }
       if(Object.keys(ds.damaged).length && !ds.rescued){ say('目前有資料讀不懂。請先從提示裡的「匯出與修復」把原始資料存好，再回來還原。'); dsNotify('damaged'); return; }
-      if(!confirm(`將還原 ${parsed.records.length} 筆消費紀錄與 ${Array.isArray(parsed.wishlist) ? parsed.wishlist.length : 0} 筆願望清單${Array.isArray(parsed.wardrobe) ? `與 ${parsed.wardrobe.length} 件衣櫃單品` : ''}，會覆蓋這裡目前的資料，確定要繼續嗎？${chk.warnings.length ? `\n（${chk.warnings.join('；')}）` : ''}`)) return;
+      // v6.0.3：備份沒有願望清單（缺欄或 null）會保留目前的；明確是空清單才清空，並先講清楚會清掉幾筆
+      const hasWish = Array.isArray(parsed.wishlist), wishNow = wishlist.length;
+      const wishNote = !wishNow ? '' : !hasWish ? `備份裡沒有願望清單，目前的 ${wishNow} 筆願望會保留。` : !parsed.wishlist.length ? `備份裡的願望清單是空的，會清除目前的 ${wishNow} 筆願望。` : '';
+      if(!confirm(`將還原 ${parsed.records.length} 筆消費紀錄${hasWish ? `與 ${parsed.wishlist.length} 筆願望清單` : ''}${Array.isArray(parsed.wardrobe) ? `與 ${parsed.wardrobe.length} 件衣櫃單品` : ''}，會覆蓋這裡目前的資料${wishNote ? `。\n${wishNote}\n` : '，'}確定要繼續嗎？${chk.warnings.length ? `\n（${chk.warnings.join('；')}）` : ''}`)) return;
 
       try{ dsRepair(() => applyBackup(parsed)); }
       catch(err){
@@ -3889,10 +3892,13 @@
       saveCustomOptions();
     }
     records = parsed.records;
-    wishlist = Array.isArray(parsed.wishlist) ? parsed.wishlist : [];
-    migrateShape(wishlist);
     saveRecords(records);
-    saveWishlist(wishlist);
+    // 備份沒有願望清單（缺欄或 null）時，保留這裡目前的願望；明確是空清單才清空（v6.0.3）
+    if(Array.isArray(parsed.wishlist)){
+      wishlist = parsed.wishlist;
+      migrateShape(wishlist);
+      saveWishlist(wishlist);
+    }
     // 舊版備份沒有衣櫃資料時，保留這裡目前的衣櫃，不要清掉
     if(Array.isArray(parsed.wardrobe)){
       wardrobe = parsed.wardrobe;
@@ -16397,7 +16403,7 @@
   let compatStyle = null;
   const outfitSecOpen = new Set();   // 搭配設定裡展開中的區塊（重畫時保留）
   // 版本標記：確認手機上開的是不是最新版（每次改版更新）
-  const APP_VERSION = '2026-12-29 v6.0.2（衣櫃單品輪替與穿搭回顧）';
+  const APP_VERSION = '2026-12-30 v6.0.3-beta（還原備份時保留願望清單）';
   const ACCENT_MODE_INFO = {
     free: { label: '自由搭配', desc: '不限制次數，配色檢查通過就可以用（預設）' },
     none: { label: '不使用亮色點綴', desc: '內搭、襪子、帽子、包包只用黑白灰或呼應這套已有的顏色' },
