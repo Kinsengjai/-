@@ -3703,8 +3703,9 @@
     return localStorage.getItem(LAST_BACKUP_KEY);
   }
   function markBackedUpNow(){
-    try{ localStorage.setItem(LAST_BACKUP_KEY, new Date().toISOString()); }catch(e){ /* 只是提醒用的日期 */ }
+    try{ localStorage.setItem(LAST_BACKUP_KEY, new Date().toISOString()); }catch(e){ return false; }
     checkBackupReminder();
+    return true;
   }
   function checkBackupReminder(){
     const banner = document.getElementById('backupReminder');
@@ -3715,7 +3716,7 @@
     }
     const last = getLastBackupDate();
     if(!last){
-      textEl.textContent = '你還沒有備份過資料，建議先備份一次，避免資料遺失';
+      textEl.textContent = '尚未記錄備份，建議存檔後選回檔案檢查';
       banner.classList.remove('hidden');
       return;
     }
@@ -3768,26 +3769,49 @@
     setTimeout(() => URL.revokeObjectURL(url), 1500);
   }
 
+  // 校驗碼涵蓋所有頂層資料與匯出時間，保留舊版可讀的 JSON 結構。
+  async function backupDigest(obj){
+    const { backupSha256, ...payload } = obj;
+    const bytes = new TextEncoder().encode(JSON.stringify(payload));
+    const hash = await crypto.subtle.digest('SHA-256', bytes);
+    return Array.from(new Uint8Array(hash), b => b.toString(16).padStart(2, '0')).join('');
+  }
+  function backupMatchesCurrent(obj){
+    const current = buildBackupObject();
+    return DS_NAMES.every(n => obj[n] != null && JSON.stringify(obj[n]) === JSON.stringify(current[n]))
+      && !Object.keys(ds.damaged).length && !dsChangedOutside().length;
+  }
   function openBackupPanel(){
     const exportData = backupText();
-
+    const snapshot = JSON.parse(exportData);
+    const action = 'btn-press w-full py-2.5 rounded-lg text-sm font-display tracking-wide mb-2';
+    const soft = 'background:rgba(15,27,45,.07);color:var(--ink);';
     detailModalContent.innerHTML = `
       <div class="tag-hole"></div>
       <p class="font-display text-xs tracking-widest mb-1" style="color:var(--rust);">資料備份／還原</p>
-      <p class="text-xs opacity-60 mb-4 leading-relaxed">Safari 分頁跟「加到主畫面」的全螢幕版本，資料是分開存的。要搬資料，請在原本有資料的那邊按「複製」，再到另一邊貼上「還原」。</p>
-
-      <p class="text-xs font-medium mb-1.5">① 匯出（複製這段文字）</p>
+      <h2 class="font-display mb-2" style="font-size:20px">儲存這台裝置的資料</h2>
+      <p class="text-xs mb-3 leading-relaxed">衣櫃 ${snapshot.wardrobe.length} 件 · 穿搭 ${snapshot.wearLog.length} 套 · 願望 ${snapshot.wishlist.length} 筆</p>
+      <button type="button" id="backupFileSave" class="${action}" style="background:var(--ink);color:var(--paper)" disabled>準備備份檔…</button>
+      <button type="button" id="backupDirect" class="${action}" style="${soft}" hidden>直接下載 JSON</button>
+      <p id="backupFileStatus" role="status" class="text-xs mb-3 leading-relaxed">檔案包含消費與衣櫃資料，請存到私人位置。</p>
+      <details class="mb-3"><summary class="text-xs mb-2" style="cursor:pointer">文字備份與 Excel 匯出</summary>
       <textarea id="backupExportText" readonly rows="5" class="w-full mb-2 px-3 py-2 rounded-lg text-xs font-mono" style="background:#fff;color:var(--ink);border:1px solid rgba(15,27,45,0.15);">${escapeHtml(exportData)}</textarea>
       <button id="backupCopyBtn" type="button" class="btn-press w-full py-2.5 rounded-lg text-sm font-display tracking-wide mb-2" style="background:var(--sage); color:var(--ink);">📋 複製</button>
       <button id="csvExportBtn" type="button" class="btn-press w-full py-2.5 rounded-lg text-sm font-display tracking-wide mb-5" style="background:rgba(15,27,45,0.08); color:var(--ink);">📊 匯出 CSV（給 Excel 用）</button>
 
-      <div class="stitch-line mb-5"></div>
-
-      <p class="text-xs font-medium mb-1.5">② 還原（貼上剛剛複製的文字）</p>
-      <textarea id="backupImportText" rows="5" placeholder="貼上匯出的文字…" class="w-full mb-2 px-3 py-2 rounded-lg text-xs font-mono" style="background:#fff;color:var(--ink);border:1px solid rgba(15,27,45,0.15);"></textarea>
+      </details>
+      <div class="stitch-line mb-3"></div>
+      <h2 class="font-display mb-1" style="font-size:18px">檢查或還原備份</h2>
+      <p class="text-xs mb-3 leading-relaxed">選回存好的檔案檢查。與目前資料一致才更新備份日期。選檔不會還原資料。</p>
+      <input type="file" hidden id="backupFileInput" accept=".json,.txt,application/json,text/plain">
+      <button type="button" id="backupChoose" class="${action}" style="${soft}">選擇備份檔檢查</button>
+      <p id="backupPreview" role="status" class="text-xs leading-relaxed mb-2" style="white-space:pre-line;overflow-wrap:anywhere"></p>
+      <label for="backupImportText" id="backupPasteLabel" class="text-xs">或貼上備份文字</label>
+      <textarea id="backupImportText" rows="2" placeholder="貼上匯出的文字…" class="w-full mb-2 px-3 py-2 rounded-lg text-xs font-mono" style="background:#fff;color:var(--ink);border:1px solid rgba(15,27,45,0.15);"></textarea>
       <p id="backupImportMsg" class="text-xs mb-2 hidden"></p>
-      <button id="backupImportBtn" type="button" class="btn-press w-full py-2.5 rounded-lg text-sm font-display tracking-wide mb-3" style="background:var(--rust); color:#fff;">還原（會覆蓋這裡目前的資料）</button>
+      <button id="backupImportBtn" type="button" class="btn-press w-full py-2.5 rounded-lg text-sm font-display tracking-wide mb-3" style="background:var(--rust); color:#fff;">預覽還原內容</button>
 
+      <p class="text-xs mb-3 leading-relaxed">Safari 和主畫面版可能各自儲存資料。搬移時請在有資料的版本匯出。</p>
       <button id="backupCloseBtn" class="btn-press w-full py-3 rounded-lg font-display tracking-wide text-sm" style="background:var(--ink); color:var(--paper);">關閉</button>
     `;
     detailModal.classList.remove('hidden');
@@ -3798,26 +3822,118 @@
       exportCSV();
     });
 
-    document.getElementById('backupCopyBtn').addEventListener('click', async ()=>{
-      const ta = document.getElementById('backupExportText');
-      ta.select();
-      ta.setSelectionRange(0, 999999);
-      let copied = false;
+    detailModalContent.scrollTop = 0;
+    const el = id => document.getElementById(id);
+    const save = el('backupFileSave'), direct = el('backupDirect'), status = el('backupFileStatus');
+    const choose = el('backupChoose'), input = el('backupFileInput'), preview = el('backupPreview');
+    const paste = el('backupImportText'), restore = el('backupImportBtn'), msg = el('backupImportMsg');
+    const copy = el('backupCopyBtn'), textarea = el('backupExportText');
+    let file, selected = '', revision = 0;
+    const ready = () => {
+      if(backupMatchesCurrent(snapshot)) return true;
+      status.textContent = '資料已變動或讀取異常。請確認資料並重新開啟備份面板。';
+      return false;
+    };
+    const hint = '請在「檢查或還原備份」選回存好的檔案，以確認內容。';
+    function download(){
+      if(!ready()) return;
+      const url = URL.createObjectURL(file);
+      const a = document.createElement('a');
+      a.href = url; a.download = file.name;
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
+      status.textContent = '已請瀏覽器下載。' + hint;
+    }
+    direct.onclick = download;
+    // 先備好檔案，讓分享選單直接由點擊開啟。
+    (async () => {
       try{
-        if(navigator.clipboard && navigator.clipboard.writeText){
-          await navigator.clipboard.writeText(exportData);
-          copied = true;
+        const chk = dsCheckBackup(snapshot);
+        if(chk.errors.length || !ready()){
+          if(chk.errors.length) status.textContent = '請先檢查資料：' + chk.errors.join('；');
+          save.textContent = '暫時無法匯出'; return;
         }
-      }catch(err){ /* fall back to manual select */ }
-      if(copied) markBackedUpNow();
-      const btn = document.getElementById('backupCopyBtn');
-      btn.textContent = copied ? '✓ 已複製' : '已選取，請手動複製（長按貼上）';
-      setTimeout(()=>{ btn.textContent = '📋 複製'; }, 2000);
-    });
-
-    document.getElementById('backupImportBtn').addEventListener('click', ()=>{
-      const msg = document.getElementById('backupImportMsg');
-      const raw = document.getElementById('backupImportText').value.trim();
+        const data = {...snapshot, backupSha256: await backupDigest(snapshot)};
+        const stamp = snapshot.exportedAt.replace(/[:.]/g, '');
+        file = new File([JSON.stringify(data)], '白日衣衫盡_' + stamp + '.json', {type:'application/json'});
+        const share = navigator.share && navigator.canShare?.({files:[file]});
+        save.textContent = share ? '儲存或分享 JSON 備份' : '下載 JSON 備份';
+        direct.hidden = !share;
+        save.disabled = false;
+        save.onclick = share ? async () => {
+          if(!ready()) return;
+          try{
+            await navigator.share({files:[file]});
+            status.textContent = hint;
+          }catch(e){
+            status.textContent = e.name === 'AbortError' ? '已取消分享。' : '無法分享，請改用直接下載。';
+          }
+        } : download;
+      }catch(e){
+        save.textContent = '無法建立校驗檔';
+        status.textContent = '請使用安全連線開啟，或改用下方文字備份。';
+      }
+    })();
+    copy.onclick = async () => {
+      if(!ready()) return;
+      try{
+        await navigator.clipboard.writeText(exportData);
+        copy.textContent = '已複製，請貼至私人位置保存';
+      }catch(e){
+        textarea.focus(); textarea.select(); textarea.setSelectionRange(0, textarea.value.length);
+        copy.textContent = '已選取，請手動複製';
+      }
+    };
+    function reset(){
+      revision++; selected = ''; paste.value = ''; preview.textContent = '';
+      msg.classList.add('hidden'); restore.disabled = false; restore.textContent = '預覽還原內容';
+      el('backupPasteLabel').textContent = '或貼上備份文字';
+    }
+    paste.oninput = () => { revision++; selected = ''; preview.textContent = ''; msg.classList.add('hidden'); restore.disabled = false; restore.textContent = '預覽還原內容'; el('backupPasteLabel').textContent = '或貼上備份文字'; };
+    choose.onclick = () => { input.value = ''; input.click(); };
+    function describe(obj){
+      const merge = ['customOptions','savedOutfits','recFeedback'];
+      return DS_NAMES.map(n => {
+        const v = obj[n], now = DS_DEFS[n].get();
+        const action = v == null ? '維持現況' : merge.includes(n) ? '合併' :
+          Array.isArray(v) && !v.length && now.length ? '清空' : '取代';
+        const count = Array.isArray(v) ? ' ' + now.length + ' → ' + v.length : '';
+        return DS_DEFS[n].label + count + '（' + action + '）';
+      }).join('\n');
+    }
+    async function validateFile(obj){
+      if('backupSha256' in obj){
+        if(DS_NAMES.some(n => obj[n] == null) || !obj.exportedAt) throw Error('檔案缺少資料，已停止還原。');
+        if(!globalThis.crypto?.subtle) throw Error('無法檢查校驗碼，請使用安全連線。');
+        if(await backupDigest(obj) !== obj.backupSha256) throw Error('校驗碼不符，檔案可能不完整或已變更。');
+      }
+    }
+    input.onchange = async () => {
+      const f = input.files[0]; if(!f) return;
+      reset(); const token = revision;
+      restore.disabled = true; preview.textContent = '檢查檔案中…';
+      try{
+        if(f.size > 32*1024*1024) throw Error('檔案超過 32 MB，請確認選取的是備份檔。');
+        const raw = new TextDecoder('utf-8',{fatal:true}).decode(await f.arrayBuffer()).trim();
+        const obj = JSON.parse(raw), chk = dsCheckBackup(obj);
+        if(chk.errors.length) throw Error(chk.errors.join('；'));
+        await validateFile(obj);
+        if(token !== revision || !preview.isConnected) return;
+        let note = obj.backupSha256 ? '校驗碼相符' : '舊格式無校驗碼，已檢查結構';
+        if(backupMatchesCurrent(obj)){
+          note += markBackedUpNow() ? ' · 12 組資料一致，已更新備份日期。' : ' · 資料一致，無法更新日期。';
+        }else note += ' · 與目前資料不同或缺欄，未更新日期。';
+        preview.textContent = [note, f.name, '目前 → 備份（合併後筆數另計）', describe(obj), ...chk.warnings].join('\n');
+        selected = raw; restore.disabled = false; restore.textContent = '確認還原此檔案…';
+        el('backupPasteLabel').textContent = '貼上文字可改用文字還原';
+      }catch(e){
+        if(token !== revision) return;
+        preview.textContent = e instanceof SyntaxError || e instanceof TypeError ? '讀不到完整 JSON，請重新選檔。' : e.message;
+      }
+    };
+    restore.addEventListener('click', async ()=>{
+      const token = revision;
+      const raw = selected || paste.value.trim();
       if(!raw){
         msg.textContent = '請先貼上匯出的文字';
         msg.style.color = 'var(--rust)';
@@ -3837,11 +3953,15 @@
       // 整份檢查過才開始寫；有問題就完全不動現有資料
       const chk = dsCheckBackup(parsed);
       if(chk.errors.length){ say(chk.errors.length === 1 && !Array.isArray(parsed && parsed.records) ? chk.errors[0] : `這份備份有問題，沒有還原，現有資料沒有變動：${chk.errors.join('；')}`); return; }
+      if(!selected && 'backupSha256' in parsed){
+        try{ await validateFile(parsed); }catch(e){ if(token === revision) say(e.message); return; }
+        if(token !== revision || !restore.isConnected) return;
+      }
       if(Object.keys(ds.damaged).length && !ds.rescued){ say('目前有資料讀不懂。請先從提示裡的「匯出與修復」把原始資料存好，再回來還原。'); dsNotify('damaged'); return; }
       // v6.0.3：備份沒有願望清單（缺欄或 null）會保留目前的；明確是空清單才清空，並先講清楚會清掉幾筆
       const hasWish = Array.isArray(parsed.wishlist), wishNow = wishlist.length;
       const wishNote = !wishNow ? '' : !hasWish ? `備份裡沒有願望清單，目前的 ${wishNow} 筆願望會保留。` : !parsed.wishlist.length ? `備份裡的願望清單是空的，會清除目前的 ${wishNow} 筆願望。` : '';
-      if(!confirm(`將還原 ${parsed.records.length} 筆消費紀錄${hasWish ? `與 ${parsed.wishlist.length} 筆願望清單` : ''}${Array.isArray(parsed.wardrobe) ? `與 ${parsed.wardrobe.length} 件衣櫃單品` : ''}，會覆蓋這裡目前的資料${wishNote ? `。\n${wishNote}\n` : '，'}確定要繼續嗎？${chk.warnings.length ? `\n（${chk.warnings.join('；')}）` : ''}`)) return;
+      if(!confirm(`目前 → 備份（合併後筆數另計）\n${describe(parsed)}\n\n將還原 ${parsed.records.length} 筆消費紀錄${hasWish ? `與 ${parsed.wishlist.length} 筆願望清單` : ''}${Array.isArray(parsed.wardrobe) ? `與 ${parsed.wardrobe.length} 件衣櫃單品` : ''}，會覆蓋這裡目前的資料${wishNote ? `。\n${wishNote}\n` : '，'}確定要繼續嗎？${chk.warnings.length ? `\n（${chk.warnings.join('；')}）` : ''}`)) return;
 
       try{ dsRepair(() => applyBackup(parsed)); }
       catch(err){
@@ -16403,7 +16523,7 @@
   let compatStyle = null;
   const outfitSecOpen = new Set();   // 搭配設定裡展開中的區塊（重畫時保留）
   // 版本標記：確認手機上開的是不是最新版（每次改版更新）
-  const APP_VERSION = '2026-12-30 v6.0.4（同頁相同輪廓改為降低機會，不再排除）';
+  const APP_VERSION = '2027-01-01 v6.0.5（JSON 備份與檔案驗證）';
   const ACCENT_MODE_INFO = {
     free: { label: '自由搭配', desc: '不限制次數，配色檢查通過就可以用（預設）' },
     none: { label: '不使用亮色點綴', desc: '內搭、襪子、帽子、包包只用黑白灰或呼應這套已有的顏色' },
