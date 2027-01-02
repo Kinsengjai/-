@@ -23,6 +23,9 @@
     --thread-soft:#E4C660;
     --rust:#B4532A;
     --sage:#6B8A5C;
+    --muted-on-dark:#C3BAA9;
+    --muted-on-paper:#575E69;
+    --heading-on-paper:#924422;
   }
   html,body{ background:var(--denim-deep); font-family:'Inter',sans-serif; }
   .font-display{ font-family:'Oswald',sans-serif; letter-spacing:.02em; }
@@ -52,7 +55,7 @@
   .wd-chip.on{ background: var(--thread); color: var(--ink); border-color: var(--thread); font-weight: 600; }
   .wd-chip .n{ font-family: 'JetBrains Mono', monospace; font-size: 10px; opacity: .65; margin-left: 3px; }
   /* 衣櫃頁：精簡列表的一行 */
-  .wd-row{ display: flex; align-items: center; gap: 0.7rem; min-height: 58px; padding: 0.55rem 0.8rem;
+  .wd-row{ display: flex; align-items: center; gap: 12px; min-height: 58px; padding: 8px 12px;
     background: var(--paper); color: var(--ink); border-radius: 4px 12px 4px 12px; cursor: pointer; }
   .wd-row:active{ transform: scale(0.99); }
   .wd-dots{ position: relative; width: 22px; height: 22px; flex: 0 0 22px; }
@@ -63,10 +66,8 @@
   .fsec{ border-top: 1px dashed rgba(15,27,45,0.2); }
   .fsec > summary{ list-style: none; display: flex; align-items: center; gap: 0.5rem; min-height: 46px; cursor: pointer; }
   .fsec > summary::-webkit-details-marker, .osec > summary::-webkit-details-marker{ display: none; }
-  .fsec-title{ font-family: 'Oswald', sans-serif; font-size: 12px; letter-spacing: .12em; color: var(--rust); flex-shrink: 0; }
-  .fsec-val{ flex: 1; min-width: 0; text-align: right; font-size: 11px; opacity: .55; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .fsec-chev{ font-size: 11px; opacity: .45; flex-shrink: 0; display: inline-block; }
-  .fsec[open] > summary .fsec-chev{ transform: rotate(90deg); }
+  .fsec-title{ font-family: 'Oswald', sans-serif; font-size: 13px; font-weight: 600; letter-spacing: .12em; color: var(--heading-on-paper); flex-shrink: 0; }
+  .fsec-val{ flex: 1; min-width: 0; text-align: right; font-size: 12px; color: var(--muted-on-paper); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .fsec[open] > summary .fsec-val{ visibility: hidden; }
   .fsec-body{ padding: 0.1rem 0 0.9rem; }
   .fsec-body > * + *{ margin-top: 0.75rem; }
@@ -94,25 +95,38 @@
   }
   .tab-btn{
     transition: all .2s ease;
+    min-height: 44px;
+    border: 1px solid transparent;
   }
   .tab-btn.active{
     background: var(--thread);
     color: var(--ink);
   }
   .tab-btn:not(.active){
-    color: rgba(244,239,227,0.55);
+    color: var(--muted-on-dark);
+    border-color: rgba(244,239,227,0.18);
   }
   input, select{
     background: rgba(244,239,227,0.06);
     border: 1px solid rgba(244,239,227,0.18);
     color: var(--paper);
   }
-  input:focus, select:focus{
-    outline: none;
-    border-color: var(--thread);
-    box-shadow: 0 0 0 3px rgba(201,162,39,0.18);
+  :is(button, input, select, textarea, summary):focus-visible,
+  #wardrobeSortBtn:focus-within{
+    outline: 2px solid var(--thread-soft);
+    outline-offset: 2px;
   }
-  input::placeholder{ color: rgba(244,239,227,0.35); }
+  :is(.tag-card, .wd-row) :is(button, input, select, textarea, summary):focus-visible{
+    outline-color: var(--ink);
+  }
+  #bottomNav button:focus-visible{ outline-offset: -3px; border-radius: 8px; }
+  :is(#allRecordsSearch, #monthSearch, #wardrobeSearch)::placeholder{ color: var(--muted-on-dark); opacity: 1; }
+  .tag-card :is(input, textarea)::placeholder{ color: var(--muted-on-paper); opacity: 1; }
+  :is(#allRecordsSearch, #allRecordsCategoryFilter, #monthSearch, #wardrobeStickyBar > div:first-child > *){ min-height: 44px; }
+  .tag-card .section-title{ color: var(--heading-on-paper); }
+  .paper-meta{ color: var(--muted-on-paper); font-size: 12px; overflow-wrap: anywhere; }
+  .denim-meta{ color: var(--muted-on-dark); font-size: 12px; }
+  .section-title{ font-size: 13px; font-weight: 600; }
   ::-webkit-scrollbar{ width:0; height:0; }
 
   .progress-track{
@@ -133,25 +147,27 @@
   .rise-in{ animation: riseIn .25s ease both; }
   .poemCaption{ display:flex; align-items:baseline; gap:10px; flex-wrap:wrap; margin:0 2px 14px; }
   .poemLine{ font-family:"Songti TC","STSong","Noto Serif TC",serif; font-size:15px; letter-spacing:.28em; color:var(--thread-soft); }
-  .poemSub{ font-size:11px; color:rgba(244,239,227,0.4); }
-  .navBtn{ display:flex; flex-direction:column; align-items:center; gap:2px; padding:8px 0 6px; color:rgba(244,239,227,0.5); background:none; border:none; transition:color .15s; }
+  .poemSub{ font-size:12px; color:var(--muted-on-dark); }
+  .navBtn{ display:flex; flex-direction:column; align-items:center; gap:2px; min-height:44px; padding:8px 0 6px; color:var(--muted-on-dark); background:none; border:none; transition:color .15s; }
   .navBtn .navIcon{ font-size:20px; line-height:1; }
-  .navBtn .navLabel{ font-size:10px; letter-spacing:.04em; font-family:'Oswald',sans-serif; }
+  .navBtn .navLabel{ font-size:12px; line-height:15px; letter-spacing:.04em; font-family:'Oswald',sans-serif; }
   .navBtn.active{ color:var(--thread-soft); }
   .navBtn.active .navLabel{ font-weight:600; }
   .wdGroupSummary{ list-style:none; }
   .wdGroupSummary::-webkit-details-marker{ display:none; }
-  .wdChev{ display:inline-block; transition:transform .15s; }
-  details[open] > .wdGroupSummary .wdChev{ transform:rotate(90deg); }
+  :is(.fsec-chev, .wdChev, .wishChev){
+    display:inline-block; flex:0 0 1rem; width:1rem; text-align:center;
+    font-size:14px; line-height:1; transition:transform .15s;
+  }
+  .fsec-chev, .wishChev{ color:var(--muted-on-paper); }
+  .wdChev{ color:var(--muted-on-dark); }
+  details[open] > summary :is(.fsec-chev, .wdChev), .wishChev.on{ transform:rotate(90deg); }
   /* v6.0.1：切換文字的按鈕。所有可能的文字疊在同一格（只顯示目前的），寬高固定由最長的那個決定 */
   .swLabel{ display:inline-grid; justify-items:center; align-items:center; text-align:center; white-space:nowrap; }
   .swLabel > *{ grid-area:1/1; }
   .swLabel > i{ font-style:normal; visibility:hidden; height:0; overflow:hidden; }
   .swLabel > i::before{ content:attr(data-t); }
   .wlCtl{ display:inline-flex; align-items:center; justify-content:center; min-height:36px; padding:0 0.7rem; border-radius:999px; font-size:11px; line-height:1.3; background:rgba(15,27,45,0.08); color:var(--ink); }
-  /* v6.0.1：願望清單卡片的展開指示 */
-  .wishChev{ display:inline-block; transition:transform .15s; }
-  .wishChev.on{ transform:rotate(90deg); }
   /* v6.0.1：iPhone 日期欄位的文字不換行（避免「日」單獨跑到下一行） */
   /* iOS 原生外觀會讓欄位比 w-full 窄，所以取消原生外觀、讓欄位填滿，並縮小左右內距 */
   input[type="date"]{ -webkit-appearance:none; appearance:none; min-width:0; white-space:nowrap; padding-left:0.5rem !important; padding-right:0.5rem !important; }
@@ -212,7 +228,7 @@
 
       <form id="addForm" class="tag-card stitch-edge p-5 rise-in">
         <div class="tag-hole"></div>
-        <p class="font-display text-xs tracking-widest mb-3" style="color:var(--rust);">NEW PURCHASE</p>
+        <p class="font-display section-title tracking-widest mb-3">NEW PURCHASE</p>
 
         <label class="block text-xs font-medium mb-1 opacity-70">品項名稱</label>
         <input id="fName" type="text" required placeholder="例如：DAIWA 防風外套"
@@ -239,7 +255,7 @@
         </div>
 
         <details id="fInstSec" class="mb-4 rounded-lg" style="background:rgba(15,27,45,0.04);">
-        <summary class="flex items-center gap-2 px-3 cursor-pointer" style="list-style:none; min-height:44px;"><span class="text-xs font-medium opacity-70">分期（選填）</span><span id="fInstSum" class="flex-1 text-right text-[11px] opacity-55">一次付清</span><span class="text-[11px] opacity-45">▸</span></summary>
+        <summary class="flex items-center gap-2 px-3 cursor-pointer" style="list-style:none; min-height:44px;"><span class="text-xs font-medium">分期（選填）</span><span id="fInstSum" class="fsec-val">一次付清</span><span class="fsec-chev" aria-hidden="true">▸</span></summary>
         <div class="px-3 pb-3">
         <div class="grid grid-cols-2 gap-3 mb-2">
           <div>
@@ -323,12 +339,12 @@
       <div class="mt-6">
         <div class="flex items-center justify-between">
           <button id="allRecordsToggle" type="button" class="flex items-center gap-1.5 btn-press">
-            <p class="font-display text-xs tracking-widest" style="color:rgba(244,239,227,0.45);">所有紀錄 <span id="allRecordsCount"></span></p>
+            <p class="font-display denim-meta section-title tracking-widest">所有紀錄 <span id="allRecordsCount"></span></p>
             <svg id="allRecordsChevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="rgba(244,239,227,0.45)" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" style="transition: transform .2s;"><path d="M6 9l6 6 6-6"/></svg>
           </button>
           <button id="allRecordsDeleteAllBtn" type="button" class="hidden text-[11px] underline" style="color:var(--rust);">清空全部</button>
         </div>
-        <p class="text-[11px] mt-1 px-1" style="color:rgba(244,239,227,0.6);">點單筆可查看、編輯或刪除；「清空全部」會再確認兩次</p>
+        <p class="denim-meta mt-1 px-1">點單筆可查看、編輯或刪除；「清空全部」會再確認兩次</p>
 
         <div class="flex gap-2 mt-2">
           <input id="allRecordsSearch" type="text" placeholder="搜尋品項名稱…"
@@ -408,9 +424,9 @@
 
         <!-- 搜尋結果（從全部紀錄搜尋，分期品項只顯示一筆加總後的總金額） -->
         <div id="monthSearchResultsWrap" class="hidden">
-          <p id="monthSearchResultsLabel" class="text-xs mb-2 px-1" style="color:rgba(244,239,227,0.5);"></p>
+          <p id="monthSearchResultsLabel" class="denim-meta mb-2 px-1"></p>
           <div id="monthSearchResultsList" class="space-y-3"></div>
-          <p id="monthSearchNoMatch" class="hidden text-center text-sm py-10" style="color:rgba(244,239,227,0.35);">沒有符合搜尋的紀錄</p>
+          <p id="monthSearchNoMatch" class="hidden text-center text-sm py-10" style="color:var(--muted-on-dark);">沒有符合搜尋的紀錄</p>
         </div>
 
         <!-- 一般月份檢視 -->
@@ -548,14 +564,14 @@
       </form>
 
       <div class="flex items-center justify-between mb-2 px-1">
-        <p class="font-display text-xs tracking-widest" style="color:rgba(244,239,227,0.45);">想買的東西 <span id="wishlistCount"></span></p>
+        <p class="font-display denim-meta section-title tracking-widest">想買的東西 <span id="wishlistCount"></span></p>
         <div class="flex items-center gap-3">
           <button id="wishlistGroupToggle" type="button" class="text-[11px] underline" style="min-width:44px;min-height:44px;color:var(--thread-soft);"><span class="swLabel"><span class="swCur underline">依目的分組</span><i aria-hidden="true" data-t="✓ 依目的分組"></i></span></button>
           <button id="wishlistSortToggle" type="button" class="hidden text-[11px] underline" style="color:var(--thread-soft);">依舊版評分排序</button>
           <button id="wishlistSelectModeToggle" type="button" class="text-[11px] underline" style="min-width:44px;min-height:44px;color:var(--thread-soft);"><span class="swLabel"><span class="swCur underline">勾選計算金額</span><i aria-hidden="true" data-t="勾選計算金額"></i></span></button>
         </div>
       </div>
-      <p id="wishlistSortNote" class="text-[11px] mb-2 px-1" style="color:rgba(244,239,227,0.6);">依優先順序排列，#1 最想買；用 ▲▼ 調整，新加入的項目會排在最後</p>
+      <p id="wishlistSortNote" class="denim-meta mb-2 px-1">依優先順序排列，#1 最想買；用 ▲▼ 調整，新加入的項目會排在最後</p>
 
       <details class="hidden mb-3 rounded-lg" style="display:none; background:rgba(244,239,227,0.04);">
         <summary class="px-4 py-3 text-xs font-display tracking-widest cursor-pointer" style="color:rgba(244,239,227,0.6);">舊版稀缺度評估設定（權重與飽和件數）</summary>
@@ -720,7 +736,7 @@
       <div class="tag-card stitch-edge p-4 mb-3 rise-in">
         <div class="tag-hole"></div>
         <div class="flex items-center justify-between gap-2 mb-2">
-          <p class="font-display text-xs tracking-widest flex items-center gap-1" style="color:var(--rust);">今天的天氣<button id="otWxHelpBtn" type="button" class="btn-press inline-flex items-center justify-center rounded-full text-[11px]" aria-label="天氣與保暖度說明" style="width:28px; height:28px; background:rgba(15,27,45,0.06); color:var(--ink); letter-spacing:0;">ⓘ</button></p>
+          <p class="font-display section-title tracking-widest flex items-center gap-1">今天的天氣<button id="otWxHelpBtn" type="button" class="btn-press inline-flex items-center justify-center rounded-full text-[11px]" aria-label="天氣與保暖度說明" style="width:28px; height:28px; background:rgba(15,27,45,0.06); color:var(--ink); letter-spacing:0;">ⓘ</button></p>
           <!-- 自動抓天氣：Open-Meteo（免金鑰），先用手機定位，失敗就用桃園市林口 -->
           <button id="otWxFetch" type="button" class="btn-press px-3 mr-7 rounded-full text-xs font-semibold shrink-0" style="min-height:2.5rem; background:var(--thread); color:var(--ink);">📡 抓今日天氣</button>
         </div>
@@ -749,13 +765,13 @@
         <div class="flex items-center gap-2 mb-1.5"><span class="text-[11px] opacity-50 shrink-0 w-7">最低</span><div id="otTempQuick" class="otQuickRow flex gap-1.5"></div></div>
         <div class="flex items-center gap-2 mb-2"><span class="text-[11px] opacity-50 shrink-0 w-7">最高</span><div id="otTempHighQuick" class="otQuickRow flex gap-1.5"></div></div>
         <div id="otFlags" class="flex flex-wrap gap-1.5 justify-center"></div>
-        <p id="otTempHint" class="text-[11px] text-center mt-2 opacity-60 leading-relaxed"></p>
+        <p id="otTempHint" class="paper-meta text-center mt-2 leading-relaxed"></p>
       </div>
 
       <!-- 這次的條件（v5.24：原「想要的感覺」；風格常用＋更多、顏色改用色塊選擇器、套裝／內搭併入「更多條件」） -->
       <div id="otCondCard" class="tag-card stitch-edge p-4 mb-3 rise-in">
         <div class="tag-hole"></div>
-        <p class="font-display text-xs tracking-widest mb-2" style="color:var(--rust);">這次的條件 <span class="text-[11px] opacity-50" style="color:var(--ink); letter-spacing:0;">都不選＝全自動</span></p>
+        <p class="font-display section-title tracking-widest mb-2">這次的條件 <span class="paper-meta font-normal" style="letter-spacing:0;">都不選＝全自動</span></p>
         <div class="flex items-center justify-between mb-1"><label class="text-xs opacity-60">風格（可複選，依衣櫃件數排序）</label><span id="otStyleSum" class="text-[11px] opacity-60"></span></div>
         <div id="otStyles" class="flex flex-wrap gap-1.5 mb-3"></div>
         <div class="grid grid-cols-2 gap-2 mb-2">
@@ -2893,7 +2909,6 @@
     if(sumEl) sumEl.textContent = inst > 1 ? `${inst} 期・利率 ${rate}%${fFirstPaymentDate.value ? '・首期 ' + fFirstPaymentDate.value : ''}` : (fFirstPaymentDate.value ? '首期 ' + fFirstPaymentDate.value : '一次付清');
   }
   fFirstPaymentDate.addEventListener('change', updatePreview);
-  document.getElementById('fInstSec').addEventListener('toggle', e => { e.target.querySelector('summary > span:last-child').textContent = e.target.open ? '▾' : '▸'; });
   fInstallments.addEventListener('input', ()=>{
     const inst = parseInt(fInstallments.value);
     if(RATE_PRESETS.hasOwnProperty(inst)){
@@ -4787,10 +4802,10 @@
               ${brand ? `<p class="text-[11px] font-mono opacity-50 truncate">${escapeHtml(brand)}</p>` : ''}
               <p class="wishName text-sm font-semibold leading-snug pr-1 ${open ? '' : 'line-clamp-2'}" style="overflow-wrap:anywhere;">${escapeHtml(name)}</p>
               ${cols.length ? `<p class="flex flex-wrap items-center gap-x-2 gap-y-0.5 mt-1">${cols.map(c => `<span class="inline-flex items-center gap-1 text-[11px]">${colorDotHtml(c, 10)}${escapeHtml(c)}</span>`).join('')}</p>` : ''}
-              <p class="text-[11px] font-mono opacity-60 mt-1">${escapeHtml(wishlistCategoryLabel(item))}${(item.types && item.types.length) ? ' ・ ' + escapeHtml(item.types.join('、')) : ''}${item.origin === 'import' ? ' ・ 🌏進口' : ''}${item.price ? ' ・ ' + fmtMoney(item.price) : ''}</p>
+              <p class="paper-meta font-mono mt-1">${escapeHtml(wishlistCategoryLabel(item))}${(item.types && item.types.length) ? ' ・ ' + escapeHtml(item.types.join('、')) : ''}${item.origin === 'import' ? ' ・ 🌏進口' : ''}${item.price ? ' ・ ' + fmtMoney(item.price) : ''}</p>
               ${item.rating || tags ? `<p class="flex flex-wrap items-center gap-x-1.5 gap-y-1 mt-1">${item.rating ? `<span class="text-xs mr-0.5" style="color:#b8901f;" aria-label="喜愛度 ${item.rating}">${starsText(item.rating)}</span>` : ''}${tags}</p>` : ''}
             </div>
-            <button type="button" class="wishExpBtn btn-press shrink-0 flex items-center justify-end text-2xl" style="width:44px;min-height:44px;padding-right:6px;color:var(--ink);" aria-expanded="${open}" aria-label="${open ? '收合' : '展開'}"><span class="wishChev opacity-40 leading-none ${open ? 'on' : ''}">›</span></button>
+            <button type="button" class="wishExpBtn btn-press shrink-0 flex items-center justify-end" style="width:44px;min-height:44px;padding-right:6px;color:var(--ink);" aria-expanded="${open}" aria-label="${open ? '收合' : '展開'}"><span class="wishChev ${open ? 'on' : ''}" aria-hidden="true">▸</span></button>
           </div>`;
   }
   // 展開／收合只切換這張卡片，不重畫清單，捲動位置不變
@@ -7024,7 +7039,7 @@
       ${dots}
       <div class="min-w-0 flex-1">
         <p class="text-sm font-semibold truncate">${escapeHtml(it.name)}${statusBadge(it)}${it.brand && !nameHasBrand(it) ? ` <span class="text-[11px] font-mono font-normal opacity-50">${escapeHtml(it.brand)}</span>` : ''}</p>
-        <p class="text-[11px] opacity-60 truncate mt-0.5">${bits.join('・')}</p>
+        <p class="paper-meta truncate mt-0.5">${bits.join('・')}</p>
       </div>
       ${wardrobeSelectMode ? '' : '<span class="shrink-0 text-lg opacity-30">›</span>'}`;
     return row;
@@ -7282,7 +7297,7 @@
         det.className = 'rounded-lg';
         det.style.background = 'rgba(244,239,227,0.04)';
         det.open = forceOpen || wardrobeOpenGroups.has(stateKey);
-        det.innerHTML = `<summary class="wdGroupSummary px-4 py-3 flex items-center justify-between cursor-pointer"><span class="flex items-center gap-2 text-sm" style="color:var(--paper);"><span class="wdChev text-xs opacity-60">▸</span>${groupBy === 'color' && key !== '未標記色系' ? colorDotHtml(key, 11) : ''}${escapeHtml(key)}</span><span class="font-mono text-xs" style="color:rgba(244,239,227,0.6);">${items.length}</span></summary><div class="px-3 pb-3 space-y-2"></div>`;
+        det.innerHTML = `<summary class="wdGroupSummary px-4 py-3 flex items-center justify-between cursor-pointer"><span class="flex items-center gap-2 text-sm" style="color:var(--paper);"><span class="wdChev" aria-hidden="true">▸</span>${groupBy === 'color' && key !== '未標記色系' ? colorDotHtml(key, 11) : ''}${escapeHtml(key)}</span><span class="font-mono denim-meta">${items.length}</span></summary><div class="px-3 pb-3 space-y-2"></div>`;
         const body = det.querySelector('div');
         items.forEach(it => body.appendChild(build(it)));
         if(!forceOpen){
@@ -10339,7 +10354,7 @@
     }
     box.innerHTML = `
       <details id="wearStatsSec" class="mt-3 rounded-lg" style="background:rgba(244,239,227,0.05);">
-        <summary class="wdGroupSummary px-4 flex items-center justify-between gap-2 cursor-pointer" style="min-height:46px;"><span class="flex items-center gap-2 text-sm" style="color:var(--paper);"><span class="wdChev text-xs opacity-60">▸</span>單品穿著統計</span><span class="text-[11px]" style="color:rgba(244,239,227,0.5);">最常穿・久沒穿</span></summary>
+        <summary class="wdGroupSummary px-4 flex items-center justify-between gap-2 cursor-pointer" style="min-height:46px;"><span class="flex items-center gap-2 text-sm" style="color:var(--paper);"><span class="wdChev" aria-hidden="true">▸</span>單品穿著統計</span><span class="text-[11px]" style="color:rgba(244,239,227,0.5);">最常穿・久沒穿</span></summary>
         <div class="px-4 pb-4">
         ${top.length ? `<p class="font-display text-[11px] tracking-widest mb-1.5" style="color:rgba(244,239,227,0.45);">最近 90 天最常穿</p>
         <div class="space-y-1">${top.map(([id, n], i) => `<div class="flex items-center gap-2 text-xs"><span class="font-mono w-4 shrink-0" style="color:rgba(244,239,227,0.35);">${i + 1}</span><span class="truncate flex-1" style="color:rgba(244,239,227,0.88);">${escapeHtml(wearItemName(id))}</span><span class="font-mono shrink-0" style="color:var(--paper);">${n} 次</span></div>`).join('')}</div>` : ''}
@@ -16567,7 +16582,7 @@
   let compatStyle = null;
   const outfitSecOpen = new Set();   // 搭配設定裡展開中的區塊（重畫時保留）
   // 版本標記：確認手機上開的是不是最新版（每次改版更新）
-  const APP_VERSION = '2027-01-02 v6.0.6（操作流暢度改善）';
+  const APP_VERSION = '2027-01-02 v6.0.7-beta.1（介面精緻化）';
   const ACCENT_MODE_INFO = {
     free: { label: '自由搭配', desc: '不限制次數，配色檢查通過就可以用（預設）' },
     none: { label: '不使用亮色點綴', desc: '內搭、襪子、帽子、包包只用黑白灰或呼應這套已有的顏色' },
