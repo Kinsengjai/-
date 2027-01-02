@@ -125,6 +125,9 @@
   :is(#allRecordsSearch, #allRecordsCategoryFilter, #monthSearch, #wardrobeStickyBar > div:first-child > *){ min-height: 44px; }
   .tag-card .section-title{ color: var(--heading-on-paper); }
   .paper-meta{ color: var(--muted-on-paper); font-size: 12px; overflow-wrap: anywhere; }
+  @media (max-width:375px){
+    .wd-row .paper-meta{font-size:11px}
+  }
   .denim-meta{ color: var(--muted-on-dark); font-size: 12px; }
   .section-title{ font-size: 13px; font-weight: 600; }
   ::-webkit-scrollbar{ width:0; height:0; }
