@@ -16509,7 +16509,9 @@
     }
     leaveDetail();
     setOutfitMode('auto');
+    const alreadyOnOutfit = activeTab === 'outfit';
     tabSwitch('outfit');
+    if(alreadyOnOutfit) renderOutfitLocked();
     if(outfitResult) renderOutfitResults();   // 只更新舊結果上的鎖頭，不重新搭配
     const others = outfitState.locked.length - 1;
     showToast(`🔒 已指定「${it.name}」${others ? `，另外還指定了 ${others} 件` : ''}`);
